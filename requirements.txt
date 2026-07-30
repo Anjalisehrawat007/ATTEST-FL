@@ -1,0 +1,42 @@
+# ATTEST-FL — pinned direct dependencies.
+#
+# docs/PLAN.md §7 justifies omitting Docker on the grounds that "a Makefile
+# plus pinned lockfiles" satisfies reproducibility. This file is that pin.
+#
+# Direct dependencies only, from docs/PLAN.md §8.1. Versions are the exact ones
+# under which Phase 1 was implemented and verified; see SUMMARY.md for the
+# recorded test and Gate 1 results they correspond to.
+#
+# Install with:  .venv/bin/pip install -r requirements.txt
+# The Makefile's `setup` target installs the same package set unpinned; that
+# discrepancy is tracked in SUMMARY.md as O-12.
+
+# --- machine learning -------------------------------------------------------
+torch==2.13.0
+torchvision==0.28.0
+
+# --- numerics and statistics ------------------------------------------------
+numpy==2.5.1
+scipy==1.18.0
+pandas==3.0.5
+matplotlib==3.11.1
+
+# --- chain (unused until Phase 4, pinned now for a single resolved set) ------
+web3==7.16.0
+eth-account==0.13.7
+eth_abi==6.0.0b1
+
+# --- backend API (unused until Phase 5) -------------------------------------
+fastapi==0.141.1
+uvicorn==0.52.0
+pydantic==2.13.4
+
+# --- persistence ------------------------------------------------------------
+SQLAlchemy==2.0.51
+
+# --- tooling ----------------------------------------------------------------
+pytest==9.1.1
+ruff==0.16.0
+mypy==2.3.0
+tqdm==4.70.0
+PyYAML==6.0.3

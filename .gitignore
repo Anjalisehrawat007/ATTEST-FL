@@ -1,0 +1,36 @@
+# Secrets — NEVER commit. See docs/PLAN.md §8.3 and CLAUDE.md §6.
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Datasets — downloaded, never vendored (docs/PLAN.md §10)
+data/
+
+# Node / frontend (Phase 7 — directory does not exist before Gate 2)
+node_modules/
+.next/
+
+# Foundry build output (Phase 4 — directory does not exist yet)
+out/
+cache/
+broadcast/
+
+# Experiment artifacts: CSVs ARE committed (reproducibility artifact,
+# docs/PLAN.md §10, §20); model checkpoints and run databases are not.
+results/*.pt
+*.db
+
+# Local Claude Code configuration — developer-specific, machine-specific,
+# not part of the research artifact. See SUMMARY.md, Design decisions changed.
+.claude/
+
+# macOS
+.DS_Store
