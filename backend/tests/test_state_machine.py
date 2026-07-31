@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from backend.protocol import ProtocolError
@@ -9,11 +10,13 @@ from backend.protocol.state_machine import (
     PPM,
     BondLedger,
     ClientRound,
+    ClusterInput,
     EconomicParams,
     SettlementInput,
     SettlementState,
     SlashReason,
     Tier1Fault,
+    compute_capped_payouts,
     compute_payouts,
 )
 
@@ -307,3 +310,131 @@ class TestComputePayouts:
         entries = [SettlementInput(i, 0, 1_000_000, i) for i in range(3)]
         with pytest.raises(ProtocolError, match="divides by it"):
             compute_payouts(entries, PARAMS)
+
+
+class TestComputeCappedPayouts:
+    """The D5 cluster cap (C1 resolution, 2026-07-31)."""
+
+    def _clusters(self, **scores: int) -> list[ClusterInput]:
+        return [ClusterInput(int(k[1:]), v) for k, v in scores.items()]
+
+    def test_singleton_cap_equals_raw_payout(self) -> None:
+        # D5's defining consistency property: for |C| = 1 the merged player is
+        # the player, so pi(C) == pi^_i exactly and the cap cannot bind.
+        entries = [SettlementInput(i, 1_000_000, 1_000_000, i) for i in range(3)]
+        clusters = [ClusterInput(i, 1_000_000 * 1_000_000) for i in range(3)]
+        result = compute_capped_payouts(entries, clusters, PARAMS)
+        for i in range(3):
+            assert result.caps[i] == result.raw[i]
+            assert result.payouts[i] == result.raw[i]
+        assert result.residual == 0
+
+    def test_generous_cap_does_not_bind(self) -> None:
+        entries = [
+            SettlementInput(0, 1_000_000, 1_000_000, 0),
+            SettlementInput(1, 1_000_000, 1_000_000, 0),
+        ]
+        clusters = [ClusterInput(0, 10_000_000 * 1_000_000)]
+        result = compute_capped_payouts(entries, clusters, PARAMS)
+        assert result.payouts == result.raw
+        assert result.residual == 0
+
+    def test_tight_cap_binds_and_scales_members(self) -> None:
+        entries = [
+            SettlementInput(0, 1_000_000, 1_000_000, 0),
+            SettlementInput(1, 1_000_000, 1_000_000, 0),
+        ]
+        clusters = [ClusterInput(0, 500_000 * 1_000_000)]
+        result = compute_capped_payouts(entries, clusters, PARAMS)
+        assert sum(result.payouts.values()) <= result.caps[0]
+        assert result.payouts[0] < result.raw[0]
+        assert result.payouts[0] == result.payouts[1]
+
+    def test_capping_never_increases_a_payout(self) -> None:
+        # Assumption A3: the residual is not redistributed within the round.
+        entries = [
+            SettlementInput(0, 1_000_000, 1_000_000, 0),
+            SettlementInput(1, 1_000_000, 1_000_000, 0),
+            SettlementInput(2, 1_000_000, 1_000_000, 1),
+        ]
+        clusters = [
+            ClusterInput(0, 100_000 * 1_000_000),
+            ClusterInput(1, 1_000_000 * 1_000_000),
+        ]
+        result = compute_capped_payouts(entries, clusters, PARAMS)
+        for i in range(3):
+            assert result.payouts[i] <= result.raw[i]
+        assert result.residual > 0
+
+    def test_budget_balance_survives_capping(self) -> None:
+        entries = [SettlementInput(i, 1_000_000, 1_000_000, 0) for i in range(5)]
+        clusters = [ClusterInput(0, 1_000_000 * 1_000_000)]
+        result = compute_capped_payouts(entries, clusters, PARAMS)
+        assert sum(result.payouts.values()) <= PARAMS.budget
+
+    def test_cluster_cap_holds_across_a_seeded_sweep(self) -> None:
+        rng = np.random.default_rng(0)
+        for seed in range(200):
+            n = int(rng.integers(1, 8))
+            n_clusters = int(rng.integers(1, n + 1))
+            entries = [
+                SettlementInput(
+                    i,
+                    int(rng.integers(0, 5_000_000)),
+                    int(rng.integers(1, 1_000_000)),
+                    i % n_clusters,
+                )
+                for i in range(n)
+            ]
+            if sum(e.u * e.rho for e in entries) == 0:
+                continue
+            clusters = [
+                ClusterInput(c, int(rng.integers(0, 6_000_000_000_000)))
+                for c in range(n_clusters)
+            ]
+            result = compute_capped_payouts(entries, clusters, PARAMS)
+
+            assert sum(result.payouts.values()) <= PARAMS.budget, f"seed {seed}"
+            for c in range(n_clusters):
+                members = sum(
+                    result.payouts[e.client_id] for e in entries if e.cluster_id == c
+                )
+                assert members <= result.caps[c], f"cap violated at seed {seed}"
+
+    def test_negative_cluster_score_rejected(self) -> None:
+        entries = [SettlementInput(0, 1_000_000, 1_000_000, 0)]
+        with pytest.raises(ProtocolError, match="negative merged score"):
+            compute_capped_payouts(entries, [ClusterInput(0, -1)], PARAMS)
+
+    def test_missing_cluster_score_rejected(self) -> None:
+        entries = [
+            SettlementInput(0, 1_000_000, 1_000_000, 0),
+            SettlementInput(1, 1_000_000, 1_000_000, 1),
+        ]
+        with pytest.raises(ProtocolError, match="no cluster score posted"):
+            compute_capped_payouts(entries, [ClusterInput(0, 1)], PARAMS)
+
+    def test_score_for_empty_cluster_rejected(self) -> None:
+        entries = [SettlementInput(0, 1_000_000, 1_000_000, 0)]
+        clusters = [ClusterInput(0, 1_000_000 * 1_000_000), ClusterInput(7, 1)]
+        with pytest.raises(ProtocolError, match="empty cluster"):
+            compute_capped_payouts(entries, clusters, PARAMS)
+
+    def test_duplicate_cluster_score_rejected(self) -> None:
+        entries = [SettlementInput(0, 1_000_000, 1_000_000, 0)]
+        clusters = [ClusterInput(0, 1), ClusterInput(0, 2)]
+        with pytest.raises(ProtocolError, match="duplicate cluster score"):
+            compute_capped_payouts(entries, clusters, PARAMS)
+
+    def test_negative_utility_still_rejected(self) -> None:
+        entries = [
+            SettlementInput(0, -1, 1_000_000, 0),
+            SettlementInput(1, 1_000_000, 1_000_000, 0),
+        ]
+        with pytest.raises(ProtocolError, match="negative utility"):
+            compute_capped_payouts(entries, [ClusterInput(0, 1)], PARAMS)
+
+    def test_empty_entries_give_empty_result(self) -> None:
+        result = compute_capped_payouts([], [], PARAMS)
+        assert result.payouts == {}
+        assert result.residual == 0

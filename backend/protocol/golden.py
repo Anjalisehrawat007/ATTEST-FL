@@ -26,6 +26,12 @@ from typing import Any
 
 from backend.protocol.commitments import build_commitment, hash_seed
 from backend.protocol.merkle import build_proof, build_root, leaf_hash
+from backend.protocol.state_machine import (
+    ClusterInput,
+    EconomicParams,
+    SettlementInput,
+    compute_capped_payouts,
+)
 
 __all__ = ["DEFAULT_OUTPUT", "build_vectors", "main"]
 
@@ -60,6 +66,102 @@ def _hex(value: bytes) -> str:
 def _fake_hash(tag: int) -> bytes:
     """A deterministic stand-in for a real update or checkpoint digest."""
     return bytes([tag % 256]) * 32
+
+
+#: Settlement scenarios exercised by the differential suite. Each entry is
+#: ``(budget, [(u, rho, cluster_id), ...], {cluster_id: nu_C})``.
+#:
+#: Chosen to cover both sides of the cap: scenarios where ``nu_C`` exceeds the
+#: members' combined score (cap inactive — the ordinary case under submodular
+#: valuation) and scenarios where it does not (cap binds, which is the residual
+#: estimation-error regime the cap exists for).
+_SETTLEMENT_SCENARIOS: list[tuple[int, list[tuple[int, int, int]], dict[int, int]]] = [
+    # 1. Singletons, equal scores. Cap exactly non-binding by construction.
+    (1_000_000_000, [(1_000_000, 1_000_000, i) for i in range(4)],
+     dict.fromkeys(range(4), 1_000_000 * 1_000_000)),
+    # 2. Singletons, unequal scores.
+    (1_000_000_000,
+     [(1_000_000, 1_000_000, 0), (3_000_000, 1_000_000, 1), (500_000, 800_000, 2)],
+     {0: 1_000_000 * 1_000_000, 1: 3_000_000 * 1_000_000, 2: 500_000 * 800_000}),
+    # 3. Cluster of two, cap generous — does not bind.
+    (1_000_000_000,
+     [(1_000_000, 500_000, 0), (1_000_000, 500_000, 0), (2_000_000, 1_000_000, 1)],
+     {0: 4_000_000 * 1_000_000, 1: 2_000_000 * 1_000_000}),
+    # 4. Cluster of two, cap tight — binds and scales both members down.
+    (1_000_000_000,
+     [(1_000_000, 1_000_000, 0), (1_000_000, 1_000_000, 0), (1_000_000, 1_000_000, 1)],
+     {0: 500_000 * 1_000_000, 1: 1_000_000 * 1_000_000}),
+    # 5. Cluster of three, cap binds hard.
+    (1_000_000_000,
+     [(2_000_000, 900_000, 0), (1_500_000, 900_000, 0), (1_000_000, 900_000, 0),
+      (3_000_000, 1_000_000, 1)],
+     {0: 1_000_000 * 900_000, 1: 3_000_000 * 1_000_000}),
+    # 6. Every client in one cluster (docs/PLAN.md §11 edge case).
+    (1_000_000_000, [(1_000_000, 1_000_000, 0) for _ in range(5)],
+     {0: 2_000_000 * 1_000_000}),
+    # 7. A zero-utility client alongside contributors.
+    (1_000_000_000,
+     [(0, 1_000_000, 0), (1_000_000, 1_000_000, 1), (2_000_000, 1_000_000, 2)],
+     {0: 0, 1: 1_000_000 * 1_000_000, 2: 2_000_000 * 1_000_000}),
+    # 8. Asymmetric cluster: one large member, one small.
+    (500_000_000,
+     [(5_000_000, 1_000_000, 0), (100_000, 1_000_000, 0), (1_000_000, 1_000_000, 1)],
+     {0: 2_000_000 * 1_000_000, 1: 1_000_000 * 1_000_000}),
+]
+
+
+def _settlement_vectors() -> dict[str, Any]:
+    """Compute settlement vectors with Python as the reference implementation."""
+    budgets: list[int] = []
+    us: list[list[int]] = []
+    rhos: list[list[int]] = []
+    cluster_ids: list[list[int]] = []
+    cluster_id_lists: list[list[int]] = []
+    cluster_nus: list[list[int]] = []
+    raws: list[list[int]] = []
+    caps: list[list[int]] = []
+    payouts: list[list[int]] = []
+
+    for budget, clients, cluster_scores in _SETTLEMENT_SCENARIOS:
+        params = EconomicParams(
+            budget=budget,
+            bond=1,
+            min_bond=0,
+            slash_fraction_ppm=0,
+            escrow_window=1,
+            delay_cost_ppm=0,
+            challenge_bond=0,
+        )
+        entries = [
+            SettlementInput(client_id=i, u=u, rho=rho, cluster_id=cid)
+            for i, (u, rho, cid) in enumerate(clients)
+        ]
+        ordered_clusters = sorted(cluster_scores)
+        clusters = [ClusterInput(cid, cluster_scores[cid]) for cid in ordered_clusters]
+        result = compute_capped_payouts(entries, clusters, params)
+
+        budgets.append(budget)
+        us.append([c[0] for c in clients])
+        rhos.append([c[1] for c in clients])
+        cluster_ids.append([c[2] for c in clients])
+        cluster_id_lists.append(ordered_clusters)
+        cluster_nus.append([cluster_scores[cid] for cid in ordered_clusters])
+        raws.append([result.raw[i] for i in range(len(clients))])
+        caps.append([result.caps[cid] for cid in ordered_clusters])
+        payouts.append([result.payouts[i] for i in range(len(clients))])
+
+    return {
+        "settleCount": len(_SETTLEMENT_SCENARIOS),
+        "settleBudgets": budgets,
+        "settleU": us,
+        "settleRho": rhos,
+        "settleClusterIds": cluster_ids,
+        "settleClusterIdList": cluster_id_lists,
+        "settleClusterNu": cluster_nus,
+        "settleRaw": raws,
+        "settleCaps": caps,
+        "settlePayouts": payouts,
+    }
 
 
 def build_vectors() -> dict[str, Any]:
@@ -134,6 +236,7 @@ def build_vectors() -> dict[str, Any]:
         "merkleTargets": merkle_targets,
         "merkleRoots": merkle_roots,
         "merkleProofs": merkle_proofs,
+        **_settlement_vectors(),
     }
 
 

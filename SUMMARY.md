@@ -46,6 +46,31 @@ now returns `839c8331…ed96`, not the sentinel. See O-13, resolved.
 
 ## Gate ledger
 
+### GATE 4 — Solidity contracts — **ENGINEERING PASSED; human review USER PENDING**
+*Evaluated 2026-07-31. Tag `phase4-settlement-complete`.*
+
+| # | Gate 4 criterion | Owner | Result | Observed |
+|---|---|---|---|---|
+| 1 | `forge test` fully green, including fuzz and invariant suites | Claude | **PASS** | **186 passed, 0 failed** across 13 suites |
+| 2 | Every Tier-1 check is O(1) or O(log n) — **verified in the gas report** | Claude | **PASS** | `verifyInclusion` (T1.4, `O(log n)`) 3,066–3,654 gas, flat. T1.1/T1.2/T1.3 are hash and mapping compares inside `reveal`/`submitCommit` |
+| 3 | Total bonds never decrease except via Tier-1 slash or lost dispute | Claude | **PASS** | `BondConservation`, `Tier2NeverSlashes`, `SettlementTier2` |
+| 4 | `Σ π_i ≤ B` in **every** fuzz run | Claude | **PASS** | `BudgetBalance`, 4 invariants |
+| 5 | `Σ_{i∈C} π_i ≤ π(C)` for every cluster in every fuzz run | Claude | **PASS** | `ClusterCap`, 5 invariants, with membership reconstructed from `SettleC.clusterOf` |
+| 6 | Reentrancy: guard present, pull-payment used, CEI verified by reading each function | Claude | **PASS** | `ReentrancyGuard` on every value path; pull payment throughout; re-entrancy attacker test |
+| 7 | `forge test --gas-report` committed to `results/gas.csv` | Claude | **PASS** | 91 rows |
+| 8 | **You have read every line of Solidity yourself** | **Anushka** | **USER PENDING** | ~1,400 lines across 4 contracts. `docs/PLAN.md` §12 states generated contracts holding value are **not delegable**; this cannot be self-certified |
+
+**GATE 4: engineering verification PASSED (7 of 7 Claude-owned lines).
+Line 8 remains USER PENDING and Gate 4 is therefore not closed.** Phase 5 not
+started.
+
+**Scope of the pass, stated plainly.** Lines 1–7 attest that the contracts do
+what the specification says under test. They do **not** attest that the
+specification is right, nor that a human has satisfied themselves the code
+holding value is correct. That is what line 8 is for, and `docs/PLAN.md` §15
+warns specifically that generated Solidity is "plausible-looking wrong" often
+enough to make the review non-optional.
+
 ### GATE 3 — Protocol logic in Python — **PASSED**
 *Evaluated 2026-07-31. Branch `main`, HEAD at Phase 3 (uncommitted).
 Decisions B1–B8 applied as approved.*
@@ -511,6 +536,69 @@ in both cases):
 |---|---|---|---|
 | `test_config_is_frozen` | `Regex pattern did not match. Actual message: "cannot assign to field 'seed'"` | Assertion matched on wrong wording; the dataclass *is* frozen | Assert `dataclasses.FrozenInstanceError` |
 | `test_different_seed_changes_the_trajectory` | `assert 0.0875 != 0.0875` | Synthetic fixture has **random labels**, so accuracy sits at chance for every seed and cannot discriminate. Losses did differ (2.2942 vs 2.2966) | Compare `test_loss`; added a second test comparing partition shard sizes |
+
+### 2026-07-31 — Phase 4 complete: SettleC and the D5 cluster cap
+*C1 resolved; D5 approved as the definition of `π(C)`, with assumptions A1–A5.*
+
+**Files added (9).** `contracts/src/SettleC.sol` · `contracts/test/Settle.t.sol` ·
+`contracts/test/DifferentialSettle.t.sol` ·
+`contracts/test/invariant/{SettlementBase,BudgetBalance,ClusterCap,SettlementAccounting,SettlementTier2}.{sol,t.sol}`
+
+**Files modified (3).** `backend/protocol/state_machine.py` (added
+`ClusterInput`, `SettlementResult`, `compute_capped_payouts` — the D5 oracle;
+`compute_payouts` untouched) · `backend/protocol/golden.py` (8 settlement
+scenarios) · `backend/tests/test_state_machine.py` (12 new tests).
+**RegistryC, CommitC and SlashC were not modified.**
+
+**Verification.** `forge test` **186 passed, 0 failed** across 13 suites ·
+`forge fmt --check` clean · `forge snapshot` 185 entries · `pytest` **571
+passed** · `ruff` and `mypy --strict` clean over 51 files.
+
+#### The invariant fuzzer found a real specification-enforcement gap
+
+`invariant_SingletonClustersAreNeverCapped` failed: a singleton cluster was
+capped, payout 577,980,239 against a raw 681,038,803.
+
+**Diagnosis.** D5 pins a singleton's merged score exactly — for `|C| = 1` the
+merged player *is* the player, so `u_C = u_i`, `ρ_C = ρ_i`, hence `ν_C = ν_i`.
+Nothing forced the posted `ν_C` to agree, so a scorer could cap a client that
+the definition says cannot be capped.
+
+**Fix.** `_requireSingletonConsistency` rejects a singleton whose posted `ν_C`
+differs from the member's own `ν_i`, with `SingletonScoreMismatch`. This is
+enforcement of the specification, not invented recovery behaviour: per the
+approved requirement, an inconsistent posted value reverts.
+
+**This is the only consistency relation checkable on-chain.** For a
+multi-member cluster `u_C` is a leave-cluster-out evaluation only the
+off-chain scorer can perform — the known limit of D5 recorded in the C1
+analysis. A unit test pins both directions.
+
+#### A vacuous invariant, caught and fixed before it shipped
+
+The first draft of `ClusterCap` could not reconstruct cluster membership from
+public state, and I had written it in a form that silently evaluated to a
+tautology. That is precisely the failure the C1 analysis §2.7 warned about.
+`SettleC.clusterOf` was added so the per-cluster sum is genuinely computable
+on-chain, and the invariant now sums real memberships.
+
+Relatedly, the settlement handler **deliberately posts score sets that violate
+submodularity**. Under a consistent scorer the D5 cap is provably non-binding
+(C1 analysis §2.2), so a well-behaved handler would exercise the scaling code
+and nothing else.
+
+#### Implementation notes
+
+- Nine flat calldata arrays exhaust the EVM stack; the posting is a
+  `ScorePosting` struct, which also makes it explicit that `inputSetHash`
+  commits to *all* fields together (A4).
+- Posting and settling are **one transaction** — a two-call design would leave
+  a window in which scores are recorded but payouts are not.
+- Every division floors, which is what makes budget balance exact rather than
+  approximate.
+- The residual is recorded and **not redistributed in-round** (A3); its
+  long-term disposition remains outside the specification.
+- `SettleC` holds no reference to `RegistryC`. It cannot touch a bond.
 
 ### 2026-07-31 — Phase 4 continued: SlashC, invariant suites, dependency pinning
 *SettleC still not started (C1 unresolved).*

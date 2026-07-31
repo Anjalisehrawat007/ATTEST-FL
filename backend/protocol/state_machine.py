@@ -33,11 +33,14 @@ __all__ = [
     "PPM",
     "BondLedger",
     "ClientRound",
+    "ClusterInput",
     "EconomicParams",
     "SettlementInput",
+    "SettlementResult",
     "SettlementState",
     "SlashReason",
     "Tier1Fault",
+    "compute_capped_payouts",
     "compute_payouts",
 ]
 
@@ -235,6 +238,149 @@ def compute_payouts(
         for client_id, numerator in numerators.items()
     }
     return payouts
+
+
+@dataclass(frozen=True)
+class ClusterInput:
+    """Quantized scorer output for one detected cluster (definition D5).
+
+    Attributes:
+        cluster_id: Cluster identifier, matching ``SettlementInput.cluster_id``.
+        nu: ``rho_C * u_C`` for the merged player, fixed-point ``int64``, where
+            ``u_C = V(A(N)) - V(A(N\\C))`` is the leave-cluster-out utility and
+            ``rho_C`` discounts redundancy against **outsiders only**.
+    """
+
+    cluster_id: int
+    nu: int
+
+
+@dataclass(frozen=True)
+class SettlementResult:
+    """Full settlement outcome, retaining every intermediate the cap depends on.
+
+    Attributes:
+        raw: Uncapped payout ``pi_hat_i`` per client.
+        payouts: Final payout ``pi_i`` per client, after cap enforcement.
+        caps: ``pi(C)`` per cluster id.
+        cluster_totals: ``T_C`` per cluster id, before capping.
+        denominator: ``S = sum_j rho_j * u_j``.
+        residual: Value removed by capping. **Not redistributed this round**
+            (assumption A3); its long-term disposition is outside the spec.
+    """
+
+    raw: dict[int, int]
+    payouts: dict[int, int]
+    caps: dict[int, int]
+    cluster_totals: dict[int, int]
+    denominator: int
+    residual: int
+
+
+def compute_capped_payouts(
+    entries: list[SettlementInput],
+    clusters: list[ClusterInput],
+    params: EconomicParams,
+) -> SettlementResult:
+    """Settlement with the D5 cluster cap (docs/PLAN.md §6.2).
+
+    Definition D5, as approved 2026-07-31::
+
+        nu_i   = rho_i * u_i
+        S      = sum_j nu_j
+        pi^_i  = B * nu_i / S
+        pi(C)  = B * nu_C / S            same denominator S (assumption A1)
+        T_C    = sum_{i in C} pi^_i
+        pi_i   = pi^_i                   if T_C <= pi(C)
+        pi_i   = pi^_i * pi(C) / T_C     otherwise
+
+    All divisions floor, which is what makes budget balance exact rather than
+    approximate.
+
+    **Nothing is clamped.** An invalid posted value raises; recovery behaviour
+    is not invented.
+
+    Guaranteed on return:
+
+    * ``sum_{i in C} pi_i <= pi(C)`` for every cluster (Enforcement Lemma),
+    * ``sum_i pi_i <= B`` (capping only reduces),
+    * ``pi_i <= pi^_i`` for every client — the machine-checkable form of
+      "no in-round redistribution" (assumption A3),
+    * ``pi(C) == pi^_i`` exactly when ``|C| == 1``, so the cap is
+      non-binding on singletons.
+
+    Args:
+        entries: Per-client quantized scores.
+        clusters: Per-cluster merged-player scores; one per distinct cluster id.
+        params: Economic parameters.
+
+    Returns:
+        The settlement result.
+
+    Raises:
+        ProtocolError: If any utility or redundancy is negative, if a cluster
+            score is negative, if ``sum_j rho_j * u_j`` is zero, if a client's
+            cluster has no posted score, or if a cluster score is posted for a
+            cluster no client belongs to.
+    """
+    if not entries:
+        return SettlementResult({}, {}, {}, {}, 0, 0)
+
+    raw = compute_payouts(entries, params)
+    denominator = sum(e.rho * e.u for e in entries)
+
+    posted: dict[int, int] = {}
+    for cluster in clusters:
+        if cluster.nu < 0:
+            raise ProtocolError(
+                f"cluster {cluster.cluster_id} has negative merged score "
+                f"nu_C={cluster.nu}; assumption A5 requires u_C >= 0"
+            )
+        if cluster.cluster_id in posted:
+            raise ProtocolError(
+                f"duplicate cluster score posted for id {cluster.cluster_id}"
+            )
+        posted[cluster.cluster_id] = cluster.nu
+
+    members: dict[int, list[int]] = {}
+    for e in entries:
+        members.setdefault(e.cluster_id, []).append(e.client_id)
+
+    missing = set(members) - set(posted)
+    if missing:
+        raise ProtocolError(f"no cluster score posted for cluster(s) {sorted(missing)}")
+    extra = set(posted) - set(members)
+    if extra:
+        raise ProtocolError(
+            f"cluster score posted for empty cluster(s) {sorted(extra)}"
+        )
+
+    caps: dict[int, int] = {
+        cid: assert_int64(params.budget * nu // denominator, f"cap[{cid}]")
+        for cid, nu in posted.items()
+    }
+    cluster_totals = {
+        cid: sum(raw[client_id] for client_id in ids) for cid, ids in members.items()
+    }
+
+    payouts: dict[int, int] = dict(raw)
+    for cid, ids in members.items():
+        total = cluster_totals[cid]
+        cap = caps[cid]
+        if total <= cap:
+            continue
+        # Scale members proportionally. Floor keeps the sum at or below the cap.
+        for client_id in ids:
+            payouts[client_id] = raw[client_id] * cap // total
+
+    return SettlementResult(
+        raw=raw,
+        payouts=payouts,
+        caps=caps,
+        cluster_totals=cluster_totals,
+        denominator=denominator,
+        residual=sum(raw.values()) - sum(payouts.values()),
+    )
 
 
 class BondLedger:
