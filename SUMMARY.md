@@ -40,6 +40,75 @@ now returns `839c8331…ed96`, not the sentinel. See O-13, resolved.
 
 ## Gate ledger
 
+### GATE 3 — Protocol logic in Python — **PASSED**
+*Evaluated 2026-07-31. Branch `main`, HEAD at Phase 3 (uncommitted).
+Decisions B1–B8 applied as approved.*
+
+| # | Gate 3 criterion | Result | Observed |
+|---|---|---|---|
+| 1 | All enumerated §11 edge cases have named tests, and they pass | **PASS** | **15 of 15** named `test_01`…`test_15` in `test_edge_cases.py`, plus **15 additional** cases. §11 lists 15 items although Gate 3 says "14" — see O-16 |
+| 2 | Recomputation reproduces the committed hash **bit-for-bit** on an honest client, and fails on a tampered update | **PASS** | Full replay equals `local_train` bit-for-bit across every parameter tensor; hash equality verified. Tampered commitment, wrong seed, and zero-hash all correctly fail |
+| 3 | Quantization round-trip error bounded and logged | **PASS**, bound **corrected** | See below — the naive bound was false |
+| 4 | IR proposition written out with all assumptions explicit | **PASS** | `docs/IR-PROPOSITION.md`: 3 definitions, 3 propositions, 1 corollary, **8 named assumptions**. Executable form `backend/protocol/ir.py`. Mathematics only, no paper prose (decision B1) |
+
+**Verification:** `pytest` **554 passed, 0 failed** · `ruff` clean · `mypy --strict`
+clean over 50 source files.
+
+**GATE 3: PASSED.** Phase 4 not started.
+
+#### Gate 3 line 3 found a real defect in my own bound
+
+The quantization bound was initially documented and asserted as `0.5/SCALE`
+(half a quantum). A seeded 20,000-sample sweep falsified it:
+
+```
+roundtrip_error(-728691.6839285) = 5.00003807e-07  >  5e-07
+```
+
+Half a quantum is exact only in **real** arithmetic. In float64 both
+`x * SCALE` and `value / SCALE` are rounded to the nearest representable
+double, contributing a *relative* term that grows with `|x|`. The corrected
+bound is
+
+```
+|q^-1(q(x)) - x|  <=  0.5/SCALE + |x| * 2^-52
+```
+
+Measured behaviour: the quantum term alone holds for all `|x| <= 1e4`
+(20,000-sample sweep, no violation), which covers the entire operating range of
+`u_i` and `rho_i`; above roughly `|x| ~ 1e5` the relative term becomes decisive.
+`roundtrip_error_bound()` returns the applicable bound, and a regression test
+pins the specific violating value so the naive bound cannot return. This is the
+value that feeds `epsilon` in the paper — reporting the quantum term alone
+would have understated it.
+
+#### O-17 resolved by ruling: extension, never replacement
+
+§6.1 fixes the commitment as `keccak256(H(Δ_i) ‖ H(seed_i) ‖ t ‖ pk_i)`, while
+§2 and ADR-002 specify a dispute that recomputes **one** SGD step and compares
+"to the original commitment". Those are not jointly satisfiable: a one-step
+result cannot be checked against a commitment binding only the finished
+multi-step update.
+
+**Anushka's ruling, implemented 2026-07-31.** The §6.1 commitment is kept
+**verbatim and its semantics unchanged**. `checkpoint_hash` is bound by a
+*second, independent* commitment used **exclusively** for dispute verification:
+
+| | Formula | Used by |
+|---|---|---|
+| `c_i` (protocol, §6.1 **unchanged**) | `keccak256(H(Δ_i) ‖ H(seed_i) ‖ t ‖ pk_i)` | T1.1, settlement |
+| `d_i` (**extension**) | `keccak256(H(checkpoint_i) ‖ H(seed_i) ‖ t ‖ pk_i)` | Tier-2 dispute only |
+
+Verified by two separate functions — `verify_reveal` for `c_i`,
+`verify_dispute_commitment` for `d_i` — so neither can be mistaken for the
+other at a call site. The independence is asserted in both directions by test:
+tampering with the checkpoint leaves T1.1's verdict **unchanged**, and
+tampering with the update leaves the dispute commitment **unchanged**. A
+further test recomputes `c_i` independently of the implementation and asserts
+it equals §6.1 exactly.
+
+`docs/PLAN.md` was **not** modified.
+
 ### GATE 2 — THE KILL GATE — **FAILED**
 *Evaluated 2026-07-31. SHA: `839c83311b019db4ddd6ce0ae6149ee617aced96`.
 30 cells (6 α × 5 seeds), 10 clients, 50 rounds, MNIST/LeNet-5, τ=0.04, γ=2.0,
@@ -436,6 +505,47 @@ in both cases):
 |---|---|---|---|
 | `test_config_is_frozen` | `Regex pattern did not match. Actual message: "cannot assign to field 'seed'"` | Assertion matched on wrong wording; the dataclass *is* frozen | Assert `dataclasses.FrozenInstanceError` |
 | `test_different_seed_changes_the_trajectory` | `assert 0.0875 != 0.0875` | Synthetic fixture has **random labels**, so accuracy sits at chance for every seed and cannot discriminate. Losses did differ (2.2942 vs 2.2966) | Compare `test_loss`; added a second test comparing partition shard sizes |
+
+### 2026-07-31 — Phase 3 implementation: protocol logic
+*Decisions B1–B8 as approved. Phases 1, 2 and 2B untouched: no change to
+detectors, scoring, statistics, LOO utility, the validation protocol or the
+partitioner.*
+
+**Files created (10).** `backend/protocol/{__init__,merkle,commitments,state_machine,challenger,ir}.py` ·
+`backend/scoring/quantize.py` · `docs/IR-PROPOSITION.md` ·
+`backend/tests/{test_quantize,test_merkle,test_commitments,test_state_machine,test_challenger,test_ir,test_invariants,test_edge_cases}.py`
+
+**Files modified: none.** Phase 3 is purely additive.
+
+**Test counts:** quantize 35 · merkle 35 · commitments 20 · state_machine 46 ·
+challenger 16 · ir 17 · invariants 30 · edge_cases 30 = **229 new**, 554 total.
+
+**Design decisions applied.**
+- **B2** — `EconomicParams` has **no defaults**; every field is required, so no
+  result can be quoted without the parameters that produced it.
+- **B3** — negative utility raises `ProtocolError`, never clamped. Clamping
+  would silently redistribute other clients' payouts.
+- **B8** — seeded deterministic sweeps in place of `hypothesis`; every failure
+  is reproducible from the seed.
+- **Tier-2-never-slashes is structural, not documentary.** `BondLedger.slash`
+  requires a `SlashReason`, and only `TIER1_FAULT` and `LOST_DISPUTE` exist.
+  `ClientRound.score` takes **no ledger argument at all**, so no Tier-2 path
+  can reach a bond even by mistake — asserted by a test that inspects the
+  signature.
+
+**Deferred, with reasons.**
+- **Cluster cap** (`Σ_{i∈C} π_i ≤ π(C)`) — `docs/PLAN.md` §12 assigns it to
+  Phase 4's `SettleC`, and §6.2 does not define `π(C)` precisely enough to
+  implement without inventing a mechanism rule. Budget balance **is**
+  implemented and tested.
+- `orchestrator.py` → Phase 5 (B4). CAS → Phase 5 (B7).
+
+**Two test defects found and fixed during the run** (implementation correct in
+both cases): `test_ir` chose a payout of 4,000,000 at FPR 0.3, where threshold
+slashing's margin is `+1,000,000` and IR therefore *holds* — the test asserted
+the separating region without being in it; corrected to 2,000,000. Ruff/mypy
+surfaced an `eth_utils.keccak` re-export issue, resolved by importing from
+`eth_hash.auto`.
 
 ### 2026-07-31 — Phase 2 implementation: scoring, detectors, N1 measurement
 *Authorized by Anushka after approval of decisions A1–A10.*
@@ -942,6 +1052,9 @@ line; two rulings explicitly keep lines open.
 
 | # | Issue | Severity | Detail | Status |
 |---|---|---|---|---|
+| O-18 | Quantization bound was initially wrong | **Resolved** 2026-07-31 | The documented and asserted bound `0.5/SCALE` is false in float64 above roughly `\|x\| ~ 1e5`; measured violation at `x = -728691.6839285` (5.00004e-07 vs 5e-07). Corrected to `0.5/SCALE + \|x\|·2⁻⁵²`. Regression test pins the violating value. **This is the number that feeds `ε` in the paper** | Fixed; bound now magnitude-dependent |
+| O-17 | ~~§6.1 commitment cannot support the one-step dispute it specifies~~ | Medium | **RESOLVED 2026-07-31 by ruling.** §6.1's `c_i` kept verbatim and unchanged; `checkpoint_hash` bound by a separate extension commitment `d_i`, used exclusively for dispute verification. Independence asserted in both directions by test; `c_i` recomputed independently and asserted equal to §6.1 | **Resolved** |
+| O-16 | ~~Gate 3 says "14 enumerated edge cases"; §11 lists **15**~~ | Low | **ACCEPTED AS IMPLEMENTED 2026-07-31.** Counted directly: zero clients · one client · all flagged · all honest · `Σρu==0` · negative `u` · duplicate commitment · late reveal · late dispute · double dispute · bond below `bMin` · cluster of 1 · cluster of all · identical updates · int64 overflow — **15 items**. All 15 tested, plus 15 additional. The documentation inconsistency is recorded and left standing in `docs/PLAN.md` per decision B6 | **Accepted** |
 | O-15 | `SUMMARY.md` has uncommitted edits after commit `839c8331` | Low | The gate ledger, clean-clone results and commit SHA were written to `SUMMARY.md` *after* the first commit, so the working tree is dirty. A second commit was not made — authorization covered the first commit only. Not a defect; noted so the state is not mistaken for drift | Open — needs Anushka's go-ahead for a follow-up commit |
 | O-14 | Gate 0 lines 1–2 remain genuinely incomplete | Medium | The delta statement and related-work matrix are not written. Anushka has ruled they are hers and must not block implementation, so Gate 0's *engineering* scope is marked passed — but the two lines are recorded as **outstanding**, not closed. They still gate the paper, and docs/PLAN.md §19 risk 7 flags "paper started too late" at ~35% likelihood with the trigger "no `paper/` commits by end of Week 2" | Open — Anushka's, by design |
 | O-13 | ~~Result rows carry `git_sha="no-commits"`~~ — **RESOLVED** 2026-07-30 by commit `839c8331…ed96`; `git_sha()` verified to return the real SHA | **High** | `SimConfig.config_hash` and `seed` are recorded correctly, but `git rev-parse HEAD` fails because the repository has no commits (R-4 withholds authorization). CLAUDE.md §3 requires seed + config_hash + git SHA on **every** result row, and docs/PLAN.md §12 Gate 9 checks it. The sentinel is emitted honestly rather than faked, but **no Phase 1 number is fully provenance-stamped until a commit exists.** Gate 1 numbers below are affected | Open — resolved by authorizing the first commit |
