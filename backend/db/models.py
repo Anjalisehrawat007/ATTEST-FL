@@ -103,6 +103,17 @@ class ClientRound(Base):
         client_id: Zero-based client index.
         n_samples: Size of the client's shard.
         local_loss: Mean local training loss for this round.
+        u_loss: Leave-one-out utility on validation loss — the primary utility
+            metric (decision A5). ``None`` for unscored (Phase 1) runs.
+        u_acc: Leave-one-out utility on validation accuracy; supplementary.
+        rho: Redundancy discount in ``(0, 1]``.
+        cluster_id: Complete-linkage cluster assignment.
+        flags: Comma-separated names of the detectors that flagged this client
+            this round; empty string when none did. Every client in Phase 2 is
+            honest, so any entry here is a **false** flag.
+
+    Phase 2 columns are nullable so that rows written by Phase 1 remain valid;
+    the addition is additive, not a migration.
     """
 
     __tablename__ = "client_rounds"
@@ -118,5 +129,11 @@ class ClientRound(Base):
     client_id: Mapped[int] = mapped_column(Integer, nullable=False)
     n_samples: Mapped[int] = mapped_column(Integer, nullable=False)
     local_loss: Mapped[float] = mapped_column(Float, nullable=False)
+
+    u_loss: Mapped[float | None] = mapped_column(Float, nullable=True)
+    u_acc: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rho: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cluster_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    flags: Mapped[str | None] = mapped_column(String(256), nullable=True)
 
     run: Mapped[Run] = relationship(back_populates="client_rounds")

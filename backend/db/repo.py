@@ -111,7 +111,9 @@ class RunRepository:
                     test_accuracy=metrics.test_accuracy,
                 )
             )
+            scores = metrics.scoring.scores if metrics.scoring is not None else ()
             for client_id, local_loss in enumerate(metrics.client_losses):
+                score = scores[client_id] if client_id < len(scores) else None
                 self._session.add(
                     ClientRound(
                         run_id=run.id,
@@ -119,6 +121,17 @@ class RunRepository:
                         client_id=client_id,
                         n_samples=result.client_sample_counts[client_id],
                         local_loss=local_loss,
+                        u_loss=score.u_loss if score else None,
+                        u_acc=score.u_acc if score else None,
+                        rho=score.rho if score else None,
+                        cluster_id=score.cluster_id if score else None,
+                        flags=(
+                            ",".join(
+                                sorted(n for n, f in score.flags.items() if f)
+                            )
+                            if score
+                            else None
+                        ),
                     )
                 )
         self._session.flush()

@@ -30,9 +30,14 @@ __all__ = [
     "DATASET_STATS",
     "DatasetBundle",
     "dirichlet_partition",
+    "holdout_validation",
     "label_distribution",
     "load_dataset",
 ]
+
+# Independent RNG stream so that carving a validation shard cannot perturb the
+# Dirichlet partition draw for a given seed.
+_VALIDATION_STREAM = 1_000_003
 
 # (mean, std) per dataset, computed over the training split by the dataset
 # authors and standard in the literature.
@@ -119,6 +124,51 @@ def load_dataset(name: str, root: Path, download: bool = True) -> DatasetBundle:
         test_x=_normalise(test.data, mean, std),
         test_y=test.targets.long(),
     )
+
+
+def holdout_validation(
+    n_train: int, n_val: int, seed: int
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
+    """Carve a validation shard out of the **training** split.
+
+    Decision A4: the validation shard used for leave-one-out utility comes from
+    the training data, never from the test split. Reusing test data would
+    contaminate the accuracy figures already recorded for Gate 1 and would make
+    the reported test accuracy an optimistic estimate.
+
+    Args:
+        n_train: Size of the training split.
+        n_val: Number of examples to hold out for validation.
+        seed: Run seed. The draw uses an independent RNG stream, so adding a
+            validation shard does not perturb the Dirichlet partition.
+
+    Returns:
+        ``(train_indices, val_indices)``, both sorted and disjoint, together
+        covering ``range(n_train)``.
+
+    Raises:
+        ValueError: If sizes are negative, the seed is negative, or the
+            validation shard would consume the whole training split.
+    """
+    if n_train <= 0:
+        raise ValueError(f"n_train must be positive, got {n_train}")
+    if n_val < 0:
+        raise ValueError(f"n_val must be non-negative, got {n_val}")
+    if seed < 0:
+        raise ValueError(f"seed must be non-negative, got {seed}")
+    if n_val >= n_train:
+        raise ValueError(
+            f"n_val ({n_val}) must leave training data behind (n_train={n_train})"
+        )
+
+    if n_val == 0:
+        return np.arange(n_train, dtype=np.int64), np.empty(0, dtype=np.int64)
+
+    rng = np.random.default_rng([seed, _VALIDATION_STREAM])
+    permutation = rng.permutation(n_train)
+    val_indices = np.sort(permutation[:n_val]).astype(np.int64)
+    train_indices = np.sort(permutation[n_val:]).astype(np.int64)
+    return train_indices, val_indices
 
 
 def dirichlet_partition(

@@ -4,13 +4,160 @@ Maintained per CLAUDE.md §5. **Append; never rewrite history.** Corrections are
 new rows referencing the old. Newest-first within each section. "Result" columns
 contain actual observed output, never "should pass".
 
-**Repository git SHA at time of writing: none.** `git init` was run this
-session; staging and committing were explicitly not authorized. Rows below
-carry `SHA: n/a (uncommitted)` until the first commit exists.
+**First commit: `839c83311b019db4ddd6ce0ae6149ee617aced96`** on branch `main`,
+created 2026-07-30 — "Phase 0-1: Repository scaffold and deterministic FL
+simulator", 29 files, 4,675 insertions. Rows written before that commit carry
+`SHA: n/a (uncommitted)`; that notation is historical and is left unaltered.
+**All future experiment rows carry the real git SHA** — verified: `git_sha()`
+now returns `839c8331…ed96`, not the sentinel. See O-13, resolved.
 
 ---
 
 ## Gate ledger
+
+### GATE 2 — THE KILL GATE — **FAILED**
+*Evaluated 2026-07-31. SHA: `839c83311b019db4ddd6ce0ae6149ee617aced96`.
+30 cells (6 α × 5 seeds), 10 clients, 50 rounds, MNIST/LeNet-5, τ=0.04, γ=2.0,
+10,000 permutations. Protocol per decision A1.*
+
+| # | Gate 2 criterion | Result | Observed |
+|---|---|---|---|
+| 1 | `ρ(u_i, p_i) > 0` with p < 0.05 for ≥ 3 α values | **FAIL** | **0 of 6 α values, for all four detectors.** Best detector `cosine_threshold` reaches 0 |
+| 2 | Value-weighted eviction loss higher under threshold slashing | **FAIL** | VW mean over α = **0.9833** (< 1.0). Flagging concentrates on *low*-utility clients |
+| 3 | Scatter figure renders, greyscale-legible | **PASS** | `results/fig_contribution_risk.png`; marker shape + greyscale fill per α, no hue-only encoding. Visually inspected |
+
+**`cosine_threshold`, the primary detector — Fisher-z ρ per α:**
+
+| α | ρ (Fisher-z) | per-seed mean ± sd | p (perm) | ρ pooled | ρ partial (control n_i) | VW |
+|---|---|---|---|---|---|---|
+| 0.05 | +0.0384 | +0.032 ± 0.288 | 0.399 | +0.048 | −0.343 | 1.077 |
+| 0.1 | −0.2938 | −0.278 ± 0.215 | 0.964 | −0.300 | −0.166 | 0.965 |
+| 0.3 | **−0.7198** | −0.670 ± 0.185 | 1.000 | −0.640 | −0.261 | 0.955 |
+| 0.5 | **−0.7389** | −0.695 ± 0.185 | 1.000 | −0.682 | −0.201 | 0.951 |
+| 1.0 | **−0.6308** | −0.573 ± 0.277 | 1.000 | −0.633 | −0.106 | 0.954 |
+| 100 | −0.1284 | −0.125 ± 0.176 | 0.784 | −0.137 | −0.116 | 0.999 |
+
+The other three detectors show no significant positive α either (0 of 6 each);
+`foolsgold` and `wef` are strongly negative at small α.
+
+**This is a falsification, not a null result.** At α ∈ {0.3, 0.5, 1.0} the
+correlation is strongly **negative** (−0.63 to −0.74) with permutation
+p = 1.000 — consistent across all five seeds, in the direction *opposite* to
+N1. `docs/PLAN.md` §12 anticipated exactly this: "If ρ ≤ 0 across all α: N1 is
+dead."
+
+**GATE 2: FAILED. Stopping per CLAUDE.md §2.** No threshold relaxed, no
+parameter tuned, no detector swapped to obtain a pass. Phase 3 not started.
+
+#### Independent verification before reporting
+
+Because this is the kill gate, the statistic was re-derived outside the
+pipeline. On cell α=0.5 seed=0, `scipy.stats.spearmanr` directly returns
+**−0.6838**, matching the pipeline's per-seed value. The result is not an
+artefact of the analysis code.
+
+#### Diagnosis — shard size, not label specialisation, drives both variables
+
+Measured on the same cell:
+
+| Relationship | Spearman |
+|---|---|
+| `n_samples` vs `u_loss` | **+0.976** |
+| `n_samples` vs `p_cosine_threshold` | **−0.690** |
+| `u_loss` vs `p_cosine_threshold` | **−0.684** |
+
+Leave-one-out utility is very nearly a pure function of shard size. Large
+clients dominate the FedAvg mean, so their updates are *aligned* with it and
+the divergence detector does not flag them; small clients are noisy and
+divergent and are flagged constantly. The negative correlation follows by
+composition.
+
+Dirichlet(α) partitioning **couples label specialisation to shard size**:
+
+| α | min n | max n | ratio |
+|---|---|---|---|
+| 0.05 | 35 | 16,452 | **470×** |
+| 0.1 | 524 | 16,238 | 31× |
+| 0.3 | 1,322 | 13,126 | 9.9× |
+| 0.5 | 1,204 | 9,288 | 7.7× |
+| 1.0 | 2,502 | 10,173 | 4.1× |
+| 100 | 5,124 | 6,006 | 1.2× |
+
+N1's premise imagines a *specialist* client — small in share but holding rare,
+non-redundant cases, hence divergent **and** valuable. Under Dirichlet
+partitioning the divergent client is instead simply the **data-poor** one, and
+leave-one-out utility measures data *quantity* far more than data *uniqueness*.
+The mechanism N1 predicts is not merely absent; it is inverted by the
+confound the experimental design itself introduces.
+
+The partial correlation controlling for `n_i` removes most of the magnitude
+(−0.34 to −0.11) but **does not turn positive anywhere**, so size alone does
+not explain the whole effect either.
+
+**Not acted on.** This diagnosis suggests the design coupling might be
+separable — for instance by partitioning at equal shard sizes with skewed
+label distributions, so specialisation is not confounded with data poverty.
+That would be a change to the experimental design and to how N1 is
+operationalised; both are Anushka's to decide, not Claude's (CLAUDE.md §13).
+`docs/PLAN.md` §12's own contingency — fall back to an N2-only paper — is also
+on the table. **Awaiting instruction.**
+
+### GATE 1 — FL simulation and non-IID partitioning — **PASSED**
+*Final evaluation, 2026-07-30. SHA: `839c83311b019db4ddd6ce0ae6149ee617aced96`.
+Scored against the clarified line 4b. No experiment re-run for this scoring;
+the data is that collected earlier in the session.*
+
+| # | Gate 1 line | Result | Observed |
+|---|---|---|---|
+| 1 | 10 clients × 100 rounds < 40 min | **PASS** | 646.0 s = **10.77 min** (3.7× headroom) |
+| 2 | Peak RSS < 2 GB | **PASS** | **830.5 MiB** = 0.81 GiB (2.5× headroom) |
+| 3 | Same seed → bit-identical final accuracy | **PASS** | 0.9925 vs 0.9925 — both **9,925/10,000** exactly; shard sizes identical |
+| 4a | α = 100 reaches ≥ 97% MNIST | **PASS** | **99.25%** |
+| 4b | Partitioner effect evident in convergence across the target range | **PASS** | Separation at every target: 97% → 4 vs 9 rounds; 98% → 6 vs 17; 98.5% → 9 vs 29; 99% → **21 vs 84**. Monotonically widening, not a single-point artefact |
+
+Supplementary record (required by the clarified criterion): final accuracy
+99.25% (α = 100) vs 99.03% (α = 0.1); partition mean top-class share 0.117 vs
+0.568.
+
+**GATE 1: PASSED.** Marked at Anushka's instruction following her clarification
+of line 4b and the clean-clone verification.
+
+*Caveat retained: n = 1 seed per configuration. Sufficient for a gate sanity
+check; **not reportable** in the paper, which requires ≥ 5 seeds with mean ± std
+and significance testing (CLAUDE.md §3, docs/PLAN.md §12 Gate 9).*
+
+### GATE 0 — Literature and scaffold — **ENGINEERING PORTION PASSED; research lines outstanding**
+*Final evaluation, 2026-07-30. SHA: `839c83311b019db4ddd6ce0ae6149ee617aced96`.*
+
+| # | Gate 0 line | Owner | Result | Observed |
+|---|---|---|---|---|
+| 1 | One page naming, per paper, the exact claim extended | **Anushka** | **OUTSTANDING** | Not started. Deferred indefinitely by Anushka's ruling; outside Claude's scope (CLAUDE.md §1) |
+| 2 | Related-work property matrix ≥ 25 rows | **Anushka** | **OUTSTANDING** | Not started. Same |
+| 3 | Three ADRs **committed** | Claude | **PASS** | All three in commit `839c8331…ed96`: `ADR-001-offchain-scoring.md`, `ADR-002-recompute-not-zk.md`, `ADR-003-fixed-point.md` |
+| 4 | `make setup` works from a clean clone | Claude | **PASS** | Verified from a genuine fresh clone — see below |
+| + | Clean-clone closing condition (R-10) | Claude | **PASS** | Executed 2026-07-30 |
+
+**Clean-clone verification (closes O-10).** Fresh `git clone` of
+`839c8331…ed96` into an empty directory; confirmed no `.venv` and no `data/`
+were carried over; fresh virtualenv built and all dependencies resolved and
+downloaded from nothing.
+
+| Check | Exit code | Output |
+|---|---|---|
+| `make setup` | **0** | `PASS: python3.12 3.12.12` · `PASS: forge 1.7.1` · `PASS: node v26.0.0` · `torch 2.13.0` · `setup complete.` |
+| `pytest` | **0** | **132 passed** in 10.21 s |
+| `ruff check .` | **0** | `All checks passed!` |
+| `mypy backend` (strict) | **0** | `Success: no issues found in 15 source files` |
+
+The fresh resolve produced the same versions as `requirements.txt` pins
+(torch 2.13.0, numpy 2.5.1, scipy 1.18.0, pandas 3.0.5, SQLAlchemy 2.0.51,
+pytest 9.1.1, ruff 0.16.0, mypy 2.3.0, …). That is today's coincidence, not a
+guarantee — the `Makefile` still installs unpinned (O-12).
+
+**GATE 0: engineering scope complete and PASSED.** Lines 1 and 2 are
+user-owned research writing, are genuinely not done, and are **not** marked
+passed. Anushka has ruled twice that they must not block implementation; they
+are recorded as outstanding rather than closed, so the ledger stays truthful.
 
 ### GATE 1 — re-scored against the clarified line 4b — 2026-07-30
 *Second evaluation. SHA: n/a (uncommitted). No experiment re-run; this scores
@@ -265,6 +412,47 @@ in both cases):
 | `test_config_is_frozen` | `Regex pattern did not match. Actual message: "cannot assign to field 'seed'"` | Assertion matched on wrong wording; the dataclass *is* frozen | Assert `dataclasses.FrozenInstanceError` |
 | `test_different_seed_changes_the_trajectory` | `assert 0.0875 != 0.0875` | Synthetic fixture has **random labels**, so accuracy sits at chance for every seed and cannot discriminate. Losses did differ (2.2942 vs 2.2966) | Compare `test_loss`; added a second test comparing partition shard sizes |
 
+### 2026-07-31 — Phase 2 implementation: scoring, detectors, N1 measurement
+*Authorized by Anushka after approval of decisions A1–A10.*
+
+**Files created (18).** `backend/scoring/{__init__,cluster,redundancy,loo}.py` ·
+`backend/detectors/{__init__,foolsgold,cosine_threshold,wef,pass_audit}.py` ·
+`experiments/{__init__,run_grid}.py` ·
+`experiments/analysis/{__init__,r1_correlation,figures,gate2_report}.py` ·
+`experiments/configs/alpha_*.yaml` (6) ·
+`backend/tests/{test_cluster,test_redundancy,test_detectors,test_loo,test_analysis}.py`
+
+**Files modified (5), all additive.** `backend/fl/simulator.py` (exposes `Δ_i`
+via an optional `scorer`; `n_val` defaults to 0 so Phase 1 behaviour is
+unchanged) · `backend/fl/partition.py` (`holdout_validation`, independent RNG
+stream) · `backend/db/models.py` + `repo.py` (nullable Phase 2 columns; Phase 1
+rows stay valid) · `pyproject.toml` (stub overrides, isort first-party).
+
+**Design notes.**
+- `seedctl` remains the sole owner of device and seeding; nothing in Phase 2
+  selects a device.
+- The validation shard is carved from the **training** split and
+  `run_simulation` owns the split, overwriting the scorer's `val_x`/`val_y`.
+  That centralises the guarantee that no client trains on data used to score it.
+- Zero-norm updates — real at small α — are defined to have cosine similarity
+  0 rather than NaN, at every similarity site. A NaN here would propagate
+  silently into `ρ_i` and the settlement rule.
+- `u_i` may legitimately be **negative** (a harmful contributor) and is never
+  clipped. A zero-sample client gets exactly `u_i = 0`: zero aggregation weight
+  means removing it cannot change the aggregate.
+- Detector implementations are **reimplementations from published
+  descriptions**, not the authors' code. Stated in the package docstring and
+  tracked as risk R4 — any paper text calling them baselines must say so.
+
+**One genuine defect found by the tests and fixed** (not a test bug):
+
+| Defect | Observed | Cause | Fix |
+|---|---|---|---|
+| `robust_z_scores` blind to a lone outlier | `robust_z_scores([1,1,1,1,50])` returned all zeros | With a majority of identical values the MAD collapses to 0, and the "no dispersion" branch fired — going blind in exactly the case with one unambiguous outlier. This silently disabled the WEF and PASS detectors on homogeneous populations | Mean-absolute-deviation fallback scale (consistency constant 1.2533); zeros returned only when *all* values coincide |
+
+Two test-side corrections: `partial_spearman` under perfect collinearity is
+genuinely `0/0` — NaN is correct and the test asserting `≈ 0` was wrong.
+
 ### 2026-07-30 — Repository-root cleanup (ruling R-12)
 *SHA: n/a (uncommitted). Only files inside the repository were removed.*
 
@@ -403,13 +591,199 @@ source files.
 
 ## Impact on research claims
 
-*None this session.* No experiment was run, so no claim (N1, N2, N3) has been
+### 2026-07-31 — Gate 2 failure audit — **N1 was not testable by this design**
+*Analysis of collected data only. No code changed, no experiment re-run.
+SHA `839c8331…ed96`.*
+
+**Supersedes the "falsifies" reading below.** The audit splits N1's causal
+chain and finds the two halves behave differently:
+
+| N1's chain | Measured | Verdict |
+|---|---|---|
+| specialist → divergent → **flagged** | ρ(top-class share, `p_i`) = **+0.46 to +0.61** at α ∈ {0.1, 0.3, 0.5, 1.0} | **CONFIRMED** |
+| specialist → **valuable** | ρ(top-class share, `u_i`) = **−0.22 to −0.37** at every α | **REFUTED as operationalised** |
+
+The detector half of N1 holds, and holds strongly. The failure is entirely on
+the **utility** side.
+
+**The design cannot isolate the mechanism.** No cell in the grid has both
+equal shard sizes and strong label skew — the two move together monotonically
+across the whole α range:
+
+| α | size ratio | mean top-class share | equal-size AND skewed? |
+|---|---|---|---|
+| 0.05 | 470× | 0.691 | no |
+| 0.1 | 31× | 0.638 | no |
+| 0.3 | 9.9× | 0.433 | no |
+| 0.5 | 7.7× | 0.346 | no |
+| 1.0 | 4.1× | 0.250 | no |
+| 100 | 1.2× | 0.118 | no |
+
+Pooled ρ(top-class share, `n_i`) = **−0.259**: Dirichlet makes the most
+specialised clients systematically the smallest. `u_i` is meanwhile dominated
+by size, ρ(`n_i`, `u_i`) = **+0.60 to +0.88**. Specialisation and data poverty
+are therefore inseparable in this grid.
+
+**Two mechanisms, distinguished by stratification.** Restricting to the five
+largest clients per cell (compressing the size range) attenuates the negative
+correlation strongly at α = 0.1 and 0.3 (−0.278 → −0.036; −0.670 → −0.197),
+consistent with a size confound. But at α = 0.5 and 1.0 it **persists** even at
+a 1.7–2.1× size range (−0.695 → −0.676; −0.573 → −0.526). So a second,
+non-size effect is present: leave-one-out utility on a **class-balanced**
+validation shard rewards alignment with the consensus direction, which is the
+same geometric quantity a divergence detector penalises. The two are structural
+mirrors, which is why they anti-correlate.
+
+**Robustness.** Substituting accuracy-based utility for loss-based reproduces
+the same signs and pattern (ρ = −0.46 vs −0.68 at α = 0.5), so the conclusion
+does not turn on decision A5.
+
+**Statistical implementation independently verified** — see the audit report:
+Spearman matches `scipy` to 0.00e+00 across all 30 cells; Fisher-z matches a
+hand computation to 1e-12; partial correlation matches a residual-of-ranks
+reference to 1.1e-16; permutation null is calibrated (6.7% at nominal 5%,
+median p = 0.496) and correctly one-sided.
+
+**Audit conclusion: (B) the experimental design should be revised.** Not (A):
+the design never tested N1's mechanism. Not (C): no implementation defect was
+found that could change the conclusion. Awaiting Anushka's decision.
+
+### 2026-07-31 — N1 — **Direction: falsifies** (as operationalised)
+*SHA `839c8331…ed96`. n = 5 seeds per α, 6 α values, 4 detectors, 50 rounds.*
+
+**Claim.** "The probability that an honest client is falsely flagged is
+positively correlated with that client's true marginal contribution."
+
+**Observed.** The correlation is **negative** at α ∈ {0.1, 0.3, 0.5, 1.0, 100}
+for the primary detector and reaches −0.74; it is not significantly positive at
+any α, for any of the four detectors (0 of 24 detector×α combinations).
+Value-weighting factor VW = 0.983 < 1, i.e. flagging concentrates on
+**low**-utility clients — the opposite of anti-selectivity.
+
+**Scope of the falsification, stated precisely.** What is falsified is N1 *as
+operationalised here*: leave-one-out utility on a Dirichlet-partitioned MNIST
+federation of 10 clients. The diagnosis in the Gate 2 entry shows the
+experimental design confounds specialisation with shard size
+(`ρ(n_i, u_i) = +0.976`), so this measurement cannot distinguish "specialists
+are punished" from "small clients are punished". It gives no evidence *for*
+N1, and clear evidence against it under this operationalisation.
+
+**Consequence for the paper.** `docs/PLAN.md` §12 pre-committed the response:
+fall back to an N2-only paper — attributability partition, IR restoration, and
+the systems artifact. §19 risk 1 priced this at ~25%. N2 is untouched by this
+result: it is a mechanism-design claim about bounded `L`, not an empirical
+claim about detector error being value-aligned. N3 is likewise unaffected.
+
+**This was learned in the phase the plan designed to learn it in.** Not
+softened, not re-run until favourable, not rescued by swapping detectors.
+
+### Earlier
+
+*None before this session.* No experiment was run, so no claim (N1, N2, N3) has been
 strengthened, weakened, or falsified. Gate 2 — the kill gate for N1 — is four
 phases away.
 
 ---
 
 ## Design decisions changed
+
+### 2026-07-31 — Value-weighted eviction loss defined (decision A2)
+*Decided by Anushka. Third authorized modification to `docs/PLAN.md`.
+SHA at time of writing: `839c8331…ed96` plus uncommitted Phase 2 work.*
+
+`docs/PLAN.md` §2 (N1) glossed the metric as "expected utility lost per unit of
+stake slashed" but gave no formula, while making it a Gate 2 pass/fail
+criterion. Defining it surfaced a problem worth recording: **as a single ratio
+it cannot be computed at all**, because under ATTEST-FL a Tier-2 flag never
+slashes, so the denominator is zero by construction. The two mechanisms inflict
+different *kinds* of loss.
+
+Adopted, two-part:
+
+- **Primary (empirical, parameter-free):** value-weighting factor
+  `VW = [Σ p_i u_i / Σ p_i] ÷ [(1/n) Σ u_i]`. `VW > 1` means flagging
+  concentrates on valuable clients. Gate 2's second criterion is scored on this.
+- **Secondary (economic, parameterized):** `VWEL(mech) = L_mech · Σ p_i u_i`,
+  reported as a curve over `σb : cW`, never at invented parameter values.
+
+**Recorded honestly:** the mechanism comparison reduces to `σb > cW`, which is
+a *consequence of N2's bounded `L`*, not an empirical finding. All empirical
+content sits in `VW` and `Σ p_i u_i`. Surfacing this now is preferable to a
+reviewer finding that part of Gate 2 line 2 was true by definition.
+
+The IR-based eviction count (`1[E[π_i] − c_train − p_i·L < 0]`), which matches
+the paper's title most directly, needs `c_train`, `b`, `σ`, `W`, `c` — none of
+which exist before Phase 3/4. Deferred rather than fabricated.
+
+### 2026-07-31 — Statistical protocol for N1 fixed (decision A1)
+*Decided by Anushka. No `docs/PLAN.md` edit required — this specifies how the
+existing Gate 2 criterion is evaluated, it does not change the criterion.*
+
+Spearman per `(α, seed)` → Fisher-z mean across seeds → significance by
+**within-run permutation test**, 10,000 permutations. Pooled `n = 50` Spearman
+is secondary/descriptive. Per-seed mean ± sd reported.
+
+**Why not the analytic Spearman p-value:** clients within one run are not
+independent — they share a global-model trajectory, one detector calibration,
+and their leave-one-out utilities are coupled through the same aggregate. The
+analytic p-value assumes independence and would overstate significance.
+Permuting `p_i` within each run destroys the utility-to-flag association while
+preserving both marginals and the run structure.
+
+**No Bonferroni correction on the Gate 2 decision** (Anushka's ruling): Gate 2
+is scored on the literal `p < 0.05` from `docs/PLAN.md` §12. Corrected values
+are computed and printed as supplementary information only.
+
+**Partial Spearman controlling for shard size `n_i` is implemented** as a
+robustness analysis against risk R3 — that `u_i` and `p_i` are both driven by
+shard size, which would reduce N1 to "large clients are valuable and get
+flagged". It is explicitly *not* the primary Gate 2 statistic.
+
+### 2026-07-31 — Clustering threshold τ calibrated from data, not guessed (A7)
+*Measured, not chosen. `DEFAULT_CLUSTER_TAU` changed 0.10 → 0.04.*
+
+The initial default of 0.10 was **measurably wrong**. Honest-baseline maximum
+off-diagonal cosine similarity, 12 rounds, MNIST/LeNet-5, 10 clients, seed 0:
+
+| α | max similarity | τ ceiling |
+|---|---|---|
+| 0.05 | 0.9188 | 0.0812 |
+| 0.5 | 0.8043 | 0.1957 |
+| **100** | **0.9549** | **0.0451** ← binding |
+
+All-honest clients must remain singletons, so τ must stay below 0.0451. At
+τ = 0.10 honest clients at α = 100 would have been merged, voiding the cluster
+cap. **τ = 0.04** leaves ~10% margin. Exact duplicates sit at distance 0 and
+merge under any positive τ, so the duplicate check is the lower bound and this
+ceiling the upper one — both verified by test.
+
+### 2026-07-30 — Gate 1 line 4b: fixed numeric ratio removed (supersedes the entry below)
+*Decided by Anushka. SHA: `839c8331…ed96`. Second authorized modification to
+`docs/PLAN.md`.*
+
+The "≥ 2× as many rounds" threshold Claude introduced earlier this session was
+**removed**. Anushka's instruction: evaluate by rounds-to-target, but introduce
+no arbitrary numerical thresholds.
+
+`docs/PLAN.md` §12 Gate 1 now reads:
+
+> - [ ] **The partitioner's effect is evaluated by convergence behaviour, not
+>   by final accuracy alone.** Report rounds-to-target across a range of
+>   accuracy targets for both `α` values. `α = 0.1` must require substantially
+>   more rounds than `α = 100` to reach the same target, and the separation
+>   must be evident across the target range rather than at a single point.
+>   Final-accuracy figures are recorded as supplementary evidence.
+
+**Why the removal is right.** 2× was chosen by Claude against a single
+observation, which is precisely the reverse-fitting the plan's statistics
+discipline exists to prevent (`docs/PLAN.md` §13: 5 seeds, mean ± std). A
+criterion judged on the *shape* of the separation across targets cannot be
+gamed by one lucky run and does not pretend to a precision that n = 1 cannot
+support.
+
+**No observed result changed.** The measured rounds-to-target table is
+untouched; 84 vs 21 rounds to 99% is retained as an *observation*, no longer as
+a threshold. No experiment re-run, no implementation modified.
 
 ### 2026-07-30 — Gate 1 line 4b now scores convergence behaviour, not final accuracy
 *Decided by Anushka. **First authorized modification to `docs/PLAN.md`.**
@@ -543,7 +917,9 @@ line; two rulings explicitly keep lines open.
 
 | # | Issue | Severity | Detail | Status |
 |---|---|---|---|---|
-| O-13 | Result rows carry `git_sha="no-commits"` | **High** | `SimConfig.config_hash` and `seed` are recorded correctly, but `git rev-parse HEAD` fails because the repository has no commits (R-4 withholds authorization). CLAUDE.md §3 requires seed + config_hash + git SHA on **every** result row, and docs/PLAN.md §12 Gate 9 checks it. The sentinel is emitted honestly rather than faked, but **no Phase 1 number is fully provenance-stamped until a commit exists.** Gate 1 numbers below are affected | Open — resolved by authorizing the first commit |
+| O-15 | `SUMMARY.md` has uncommitted edits after commit `839c8331` | Low | The gate ledger, clean-clone results and commit SHA were written to `SUMMARY.md` *after* the first commit, so the working tree is dirty. A second commit was not made — authorization covered the first commit only. Not a defect; noted so the state is not mistaken for drift | Open — needs Anushka's go-ahead for a follow-up commit |
+| O-14 | Gate 0 lines 1–2 remain genuinely incomplete | Medium | The delta statement and related-work matrix are not written. Anushka has ruled they are hers and must not block implementation, so Gate 0's *engineering* scope is marked passed — but the two lines are recorded as **outstanding**, not closed. They still gate the paper, and docs/PLAN.md §19 risk 7 flags "paper started too late" at ~35% likelihood with the trigger "no `paper/` commits by end of Week 2" | Open — Anushka's, by design |
+| O-13 | ~~Result rows carry `git_sha="no-commits"`~~ — **RESOLVED** 2026-07-30 by commit `839c8331…ed96`; `git_sha()` verified to return the real SHA | **High** | `SimConfig.config_hash` and `seed` are recorded correctly, but `git rev-parse HEAD` fails because the repository has no commits (R-4 withholds authorization). CLAUDE.md §3 requires seed + config_hash + git SHA on **every** result row, and docs/PLAN.md §12 Gate 9 checks it. The sentinel is emitted honestly rather than faked, but **no Phase 1 number is fully provenance-stamped until a commit exists.** Gate 1 numbers below are affected | Open — resolved by authorizing the first commit |
 | O-12 | `Makefile` installs unpinned; `requirements.txt` pins | Low | `make setup` still runs `pip install torch torchvision …` with bare names, so a fresh machine can resolve versions different from `requirements.txt`. The `Makefile` was left untouched deliberately: ruling R-9 forbade modifying it. Reconciling the two is a one-line change awaiting authorization | Open — needs Anushka's ruling |
 | O-11 | Three untracked files appeared in the repo root during environment setup, not created by Claude | Medium | `.python-version` (`3.12.12`) — legitimate `pyenv local` output; **recommend committing**, it pins the interpreter and supports reproducibility. `.zshrc` (100 B) and `.zshrcc` (235 B) — copies of home shell configuration, the second an apparent filename typo; both contain only `PATH`/`pyenv` exports, **no secrets** (checked). Both are inert here: zsh reads `~/.zshrc`, never a project-local one. They are not project source and would pollute the artifact if committed. **Not deleted — no authorization to remove Anushka's files** | Open — awaiting Anushka's decision on each |
 | O-10 | Gate 0 line 4 not verified against a genuinely clean clone | Low | `.venv/` pre-existed, so every `pip install` was a no-op. The PASS covers "`make setup` runs to completion, exit 0", not "resolves and downloads dependencies from nothing". Gate 10 (`docs/PLAN.md` §12) independently requires `README.md` verified by cloning into a fresh directory and running `make setup && make test`, so this is re-tested later regardless | Open — clean-clone run offered, awaiting Anushka |

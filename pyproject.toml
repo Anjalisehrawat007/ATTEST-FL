@@ -20,6 +20,9 @@ select = [
     "RUF",
 ]
 
+[tool.ruff.lint.isort]
+known-first-party = ["backend", "experiments"]
+
 [tool.ruff.lint.per-file-ignores]
 # Test names are intentionally long and descriptive.
 "backend/tests/*" = ["E501"]
@@ -33,8 +36,8 @@ no_implicit_reexport = true
 show_error_codes = true
 
 [[tool.mypy.overrides]]
-# torchvision ships incomplete type information.
-module = ["torchvision.*"]
+# torchvision, scipy and PyYAML ship incomplete or absent type information.
+module = ["torchvision.*", "scipy.*", "yaml", "pandas", "matplotlib.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -17,6 +17,7 @@ import subprocess
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import numpy.typing as npt
@@ -25,7 +26,17 @@ from torch import nn
 
 from backend.fl import seedctl
 from backend.fl.models import build_model
-from backend.fl.partition import DatasetBundle, dirichlet_partition, load_dataset
+from backend.fl.partition import (
+    DatasetBundle,
+    dirichlet_partition,
+    holdout_validation,
+    load_dataset,
+)
+
+if TYPE_CHECKING:
+    # Imported for typing only: backend.scoring depends on this module, so a
+    # runtime import here would be circular.
+    from backend.scoring import RoundScoring, Scorer
 
 __all__ = [
     "NO_COMMIT_SENTINEL",
@@ -58,6 +69,9 @@ class SimConfig:
         batch_size: Local mini-batch size.
         local_epochs: Local epochs per client per round.
         eval_batch_size: Batch size used for evaluation.
+        n_val: Validation examples carved from the **training** split for
+            leave-one-out scoring (decision A4). ``0`` disables the split
+            entirely, which reproduces Phase 1 behaviour exactly.
     """
 
     dataset: str = "mnist"
@@ -71,6 +85,7 @@ class SimConfig:
     batch_size: int = 64
     local_epochs: int = 1
     eval_batch_size: int = 512
+    n_val: int = 0
 
     def __post_init__(self) -> None:
         """Validate the configuration.
@@ -92,6 +107,8 @@ class SimConfig:
             raise ValueError(
                 f"local_epochs must be positive, got {self.local_epochs}"
             )
+        if self.n_val < 0:
+            raise ValueError(f"n_val must be non-negative, got {self.n_val}")
 
     @property
     def config_hash(self) -> str:
@@ -113,12 +130,15 @@ class RoundMetrics:
         test_loss: Mean cross-entropy on the held-out test split.
         test_accuracy: Top-1 accuracy on the held-out test split, in ``[0, 1]``.
         client_losses: Mean local training loss per client, in client order.
+        scoring: Scorer output for this round, or ``None`` when no scorer was
+            supplied. Phase 1 runs carry ``None``.
     """
 
     round_idx: int
     test_loss: float
     test_accuracy: float
     client_losses: tuple[float, ...]
+    scoring: RoundScoring | None = None
 
 
 @dataclass
@@ -315,24 +335,47 @@ def run_simulation(
     config: SimConfig,
     bundle: DatasetBundle,
     progress: bool = False,
+    scorer: Scorer | None = None,
 ) -> RunResult:
     """Run a complete FedAvg simulation.
+
+    When ``config.n_val > 0`` a validation shard is carved from the training
+    split and excluded from partitioning, so no client ever trains on data used
+    to score it. **This function owns that split**: if a ``scorer`` is given,
+    its ``val_x``/``val_y`` are overwritten from the split computed here, which
+    is what guarantees the disjointness centrally rather than trusting each
+    caller to arrange it.
 
     Args:
         config: Run configuration.
         bundle: Loaded dataset.
         progress: Whether to print per-round progress to stdout.
+        scorer: Optional scorer invoked after each round's aggregation. When
+            ``None`` the behaviour is exactly Phase 1's.
 
     Returns:
-        The run result, including per-round metrics.
+        The run result, including per-round metrics and, when a scorer was
+        supplied, per-client scores.
     """
     seedctl.set_global_seed(config.seed)
     device = seedctl.device()
 
-    labels_np: npt.NDArray[np.int64] = bundle.train_y.numpy().astype(np.int64)
-    shards = dirichlet_partition(
-        labels_np, config.n_clients, config.alpha, seed=config.seed
+    train_indices, val_indices = holdout_validation(
+        bundle.n_train, config.n_val, config.seed
     )
+    if scorer is not None:
+        scorer.reset()
+        if val_indices.size:
+            scorer.val_x = bundle.train_x[torch.from_numpy(val_indices).long()]
+            scorer.val_y = bundle.train_y[torch.from_numpy(val_indices).long()]
+
+    labels_np: npt.NDArray[np.int64] = bundle.train_y.numpy().astype(np.int64)
+    pool_labels = labels_np[train_indices]
+    local_shards = dirichlet_partition(
+        pool_labels, config.n_clients, config.alpha, seed=config.seed
+    )
+    # Map shard positions back to indices into the full training tensors.
+    shards = [train_indices[shard] for shard in local_shards]
     shard_tensors = [torch.from_numpy(shard).long() for shard in shards]
     sample_counts = tuple(int(shard.size) for shard in shards)
 
@@ -363,6 +406,19 @@ def run_simulation(
             client_states.append(state)
             client_losses.append(loss)
 
+        # Scoring happens before aggregation replaces the global state: the
+        # update Delta_i is differenced against the state the round started in.
+        scoring = (
+            scorer.score_round(
+                client_states=client_states,
+                sample_counts=list(sample_counts),
+                global_state=global_state,
+                round_idx=round_idx,
+            )
+            if scorer is not None
+            else None
+        )
+
         # A client with no samples must not drag the average toward the stale
         # global state, so it receives zero weight.
         global_state = federated_average(client_states, list(sample_counts))
@@ -377,6 +433,7 @@ def run_simulation(
                 test_loss=test_loss,
                 test_accuracy=test_accuracy,
                 client_losses=tuple(client_losses),
+                scoring=scoring,
             )
         )
         if progress:

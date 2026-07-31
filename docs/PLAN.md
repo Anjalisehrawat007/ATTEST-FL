@@ -81,7 +81,39 @@ Three claims, in dependency order. **N1 and N2 are the paper. N3 is upside and i
 
 **Why it should hold.** Detectors flag divergence from the aggregate. A client holding rare classes both (a) diverges most from the mean update and (b) has the highest leave-one-out utility. The detector's error mode is *aligned with value*, not orthogonal to it.
 
-**Measurement.** For each honest client `i`: compute true marginal utility `u_i` (leave-one-out validation utility) and empirical false-flag rate `p_i` across rounds, sweeping Dirichlet concentration `α ∈ {0.05, 0.1, 0.3, 0.5, 1.0, 100}`. Report Spearman `ρ(u_i, p_i)` with p-values, plus **value-weighted eviction loss** = expected utility lost per unit of stake slashed.
+**Measurement.** For each honest client `i`: compute true marginal utility `u_i` (leave-one-out validation utility) and empirical false-flag rate `p_i` across rounds, sweeping Dirichlet concentration `α ∈ {0.05, 0.1, 0.3, 0.5, 1.0, 100}`. Report Spearman `ρ(u_i, p_i)` with p-values, plus **value-weighted eviction loss**.
+
+*Value-weighted eviction loss, defined 2026-07-31.* The original gloss —
+"expected utility lost per unit of stake slashed" — cannot be evaluated as a
+single ratio, because under ATTEST-FL a Tier-2 flag **never** slashes: the
+denominator is zero by construction. The two mechanisms inflict different
+*kinds* of loss (`L_thr = σ·b` from the bond; `L_att = c·W` in recoverable
+delay), so the quantity is split in two:
+
+- **Primary, empirical, parameter-free — the value-weighting factor**
+
+  ```
+  VW = [ Σ_i p_i·u_i / Σ_i p_i ] ÷ [ (1/n) Σ_i u_i ]
+  ```
+
+  `VW > 1` means flagging concentrates on high-utility clients; `VW = 1` means
+  flagging is value-neutral. This is the anti-selectivity of N1 as a scale-free
+  number, and it is what Gate 2's second criterion is scored on.
+
+- **Secondary, economic, explicitly parameterized**
+
+  ```
+  VWEL(mech) = L_mech · Σ_i p_i·u_i
+  ```
+
+  reported as a **curve over the `σb : cW` ratio**, never at a single invented
+  parameter point. Note honestly that the mechanism comparison reduces to
+  `σb > cW`, which is a consequence of N2's bounded `L` rather than an
+  empirical finding; the empirical content lives entirely in `VW` and in
+  `Σ_i p_i·u_i`. Economic parameters do not exist until Phase 3/4, so the
+  IR-based eviction count is deferred to Phase 3.
+
+  See SUMMARY.md, "Design decisions changed", 2026-07-31.
 
 **Why this is novel.** Detector papers report AUC/precision/recall. None of them ask what the *identity of the false positives* is, and none connect it to an economic mechanism. Existing evidence supports the premise but stops short of the claim: statistics-based free-riding detection is documented to misclassify honest clients once the attacker fraction exceeds roughly 40%, and weak detectors sit at false-positive rates around 0.31–0.38 while the strongest reach 0.00–0.11. Nobody has correlated those false positives with contribution value.
 

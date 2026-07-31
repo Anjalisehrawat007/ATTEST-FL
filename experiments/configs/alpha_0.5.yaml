@@ -1,0 +1,25 @@
+# ATTEST-FL Phase 2 grid cell — Dirichlet concentration alpha = 0.5
+#
+# Sweep values from docs/PLAN.md §2 (N1 measurement).
+# Five seeds: docs/PLAN.md §13 requires a minimum of five.
+#
+# n_rounds = 50 is a Phase 2 choice, not a value fixed by the plan (§12 sets no
+# round count for this phase). Rationale: Phase 1 measured convergence by round
+# ~20, and 50 rounds gives the false-flag rate p_i a resolution of 0.02, which
+# is finer than any effect Gate 2 needs to resolve. Halving the 100 rounds used
+# in Gate 1 keeps the 30-cell sweep inside one unattended overnight batch.
+#
+# n_val = 5000 is carved from the TRAINING split (decision A4); the test split
+# is untouched so Phase 1 accuracy figures remain comparable.
+
+dataset: mnist
+model: lenet5
+n_clients: 10
+alpha: 0.5
+n_rounds: 50
+learning_rate: 0.01
+momentum: 0.9
+batch_size: 64
+local_epochs: 1
+n_val: 5000
+seeds: [0, 1, 2, 3, 4]
