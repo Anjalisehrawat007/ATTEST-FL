@@ -1,0 +1,31 @@
+# ATTEST-FL Phase 2B grid cell — Dirichlet concentration alpha = 100
+#
+# Identical to the Phase 2 protocol in every respect EXCEPT the partitioner.
+# Detectors, scoring, statistics, leave-one-out utility and the validation
+# protocol are unchanged.
+#
+# partition: size_balanced
+#   Every client receives exactly 55000 // 10 = 5500 samples. Label skew is
+#   drawn independently from Dirichlet(alpha), so specialisation is no longer
+#   confounded with data poverty.
+#
+# WARNING: alpha is NOT numerically comparable to the Phase 2 grid. There it
+# governed how a class is split across clients; here it governs how
+# concentrated one client's label mix is. Never plot the two on a shared axis.
+#
+# Validated achieved skew (mean top-class share, 5 seeds, MNIST):
+#   0.05 -> 0.613   0.1 -> 0.506   0.3 -> 0.383
+#   0.5  -> 0.347   1.0 -> 0.274   100 -> 0.123
+
+dataset: mnist
+model: lenet5
+n_clients: 10
+alpha: 100
+n_rounds: 50
+learning_rate: 0.01
+momentum: 0.9
+batch_size: 64
+local_epochs: 1
+n_val: 5000
+partition: size_balanced
+seeds: [0, 1, 2, 3, 4]

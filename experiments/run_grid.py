@@ -113,6 +113,7 @@ def load_grid(config_dir: Path) -> list[GridCell]:
                         batch_size=int(spec["batch_size"]),
                         local_epochs=int(spec["local_epochs"]),
                         n_val=int(spec["n_val"]),
+                        partition=str(spec.get("partition", "dirichlet")),
                     ),
                 )
             )
@@ -161,6 +162,7 @@ def cell_rows(cell: GridCell, result: RunResult) -> list[dict[str, object]]:
             "config_hash": cell.config.config_hash,
             "git_sha": result.git_sha,
             "n_rounds": len(per_round),
+            "partition": cell.config.partition,
         }
         # Every client here is honest, so a flag is by construction a FALSE
         # flag, and this rate is exactly the false-positive rate p_i.

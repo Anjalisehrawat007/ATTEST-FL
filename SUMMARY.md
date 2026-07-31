@@ -4,6 +4,31 @@ Maintained per CLAUDE.md §5. **Append; never rewrite history.** Corrections are
 new rows referencing the old. Newest-first within each section. "Result" columns
 contain actual observed output, never "should pass".
 
+**Commit and tag ledger** (branch `main`):
+
+| SHA | Tag | Contents |
+|---|---|---|
+| `655d8f00afdec8fb2f9a048f01ca0e56e8e9a35b` | `phase2b-balanced-partition` | Phase 2B size-balanced partitioner |
+| `5a232b49ddb4588f33c9dfd12ecd43ea042993d4` | `phase2-original-dirichlet` | Phase 2 exactly as run; Gate 2 FAILED |
+| `839c83311b019db4ddd6ce0ae6149ee617aced96` | — | Phase 0-1 scaffold and simulator |
+
+**Discrepancy found and resolved 2026-07-31.** Anushka's instruction assumed a
+Phase 2 commit existed to tag. **It did not** — `839c8331` is Phase 0-1 and
+contains no `scoring/`, `detectors/` or `experiments/`, so tagging it
+`phase2-original-dirichlet` would have pointed the tag at a commit incapable of
+reproducing the Phase 2 experiment. The Phase-2-only state was therefore
+reconstructed (Phase 2B additions temporarily removed from the three files that
+carry them), verified, committed as `5a232b4`, and tagged; the validated Phase
+2B files were then restored byte-for-byte (SHA-256 verified) and committed as
+`655d8f0`.
+
+**Reproducibility proof.** At `5a232b4`, `SimConfig` has no `partition` field
+and all six Phase 2 `config_hash` values recompute **exactly** as recorded in
+`results/cells/` (e.g. α=0.5 seed=0 → `db6d425ab0bd6dc5…`). At HEAD the same
+logical config hashes differently (`6d7defe857c372fc…`) because the field was
+added — expected and correct. **Phase 2 remains permanently reproducible via
+the tag.**
+
 **First commit: `839c83311b019db4ddd6ce0ae6149ee617aced96`** on branch `main`,
 created 2026-07-30 — "Phase 0-1: Repository scaffold and deterministic FL
 simulator", 29 files, 4,675 insertions. Rows written before that commit carry
