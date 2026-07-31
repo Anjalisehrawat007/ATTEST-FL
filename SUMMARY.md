@@ -8,6 +8,9 @@ contain actual observed output, never "should pass".
 
 | SHA | Tag | Contents |
 |---|---|---|
+| `e9b2234` | `phase4-registry-commit-slash` | Phase 4 partial: SlashC, invariants, pinned deps. **Gate 4 NOT reached** |
+| `1e35b31` | — | Phase 4 partial: Foundry, RegistryC, CommitC, differential framework |
+| `dff87be` | — | SUMMARY: Phase 3 SHA and tag |
 | `ba5e7c17ecff0129514fa11d410a196f69d7c71e` | `phase3-protocol-logic` | Phase 3 protocol logic; Gate 3 PASSED |
 | `79a9e02` | — | Phase 2B per-cell progress reporting |
 | `0919f22` | — | Phase 2B grid configs and partition dispatch |
@@ -1101,6 +1104,20 @@ The three ADRs written this session **record** decisions already fixed in
 `docs/PLAN.md`; they do not introduce new ones.
 
 ---
+
+## Work order agreed 2026-07-31
+
+Set by Anushka. Recorded so the sequence is not lost across sessions.
+
+1. **Phase 2B grid completes** (running; PID 70994).
+2. **Integrity checks** — 30/30 cells, no failed cells, no missing CSVs,
+   `phase2b.db` row counts match, no duplicate rows, git tree clean.
+3. **Gate 2B report** — only after (2) passes.
+4. **Return to C1**, the unresolved `π(C)` mechanism question, *before* any
+   further Phase 4 work.
+
+Phase 4 is therefore **paused at the tag above**, not abandoned. `SettleC`,
+`BudgetBalance` and `ClusterCap` all wait on C1. Phase 5 not started.
 
 ## Setup Anushka must do
 
