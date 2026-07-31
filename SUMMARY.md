@@ -8,6 +8,9 @@ contain actual observed output, never "should pass".
 
 | SHA | Tag | Contents |
 |---|---|---|
+| `ba5e7c17ecff0129514fa11d410a196f69d7c71e` | `phase3-protocol-logic` | Phase 3 protocol logic; Gate 3 PASSED |
+| `79a9e02` | — | Phase 2B per-cell progress reporting |
+| `0919f22` | — | Phase 2B grid configs and partition dispatch |
 | `655d8f00afdec8fb2f9a048f01ca0e56e8e9a35b` | `phase2b-balanced-partition` | Phase 2B size-balanced partitioner |
 | `5a232b49ddb4588f33c9dfd12ecd43ea042993d4` | `phase2-original-dirichlet` | Phase 2 exactly as run; Gate 2 FAILED |
 | `839c83311b019db4ddd6ce0ae6149ee617aced96` | — | Phase 0-1 scaffold and simulator |
