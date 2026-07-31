@@ -509,6 +509,58 @@ in both cases):
 | `test_config_is_frozen` | `Regex pattern did not match. Actual message: "cannot assign to field 'seed'"` | Assertion matched on wrong wording; the dataclass *is* frozen | Assert `dataclasses.FrozenInstanceError` |
 | `test_different_seed_changes_the_trajectory` | `assert 0.0875 != 0.0875` | Synthetic fixture has **random labels**, so accuracy sits at chance for every seed and cannot discriminate. Losses did differ (2.2942 vs 2.2966) | Compare `test_loss`; added a second test comparing partition shard sizes |
 
+### 2026-07-31 — Phase 4 continued: SlashC, invariant suites, dependency pinning
+*SettleC still not started (C1 unresolved).*
+
+**Created.** `contracts/src/SlashC.sol` · `contracts/test/Slash.t.sol` ·
+`contracts/test/invariant/{Handlers,InvariantBase,Tier2NeverSlashes,BondConservation,BondFloor}.sol`.
+**Modified.** `RegistryC.encumber` (defect fix, below) · `contracts/DEPENDENCIES.md`.
+
+**Verification.** `forge test` **123 passed, 0 failed** — Registry 35, Commit
+30, Slash 37, Differential 8, invariants 13 · `forge fmt --check` clean ·
+`forge snapshot` 122 entries · Python unchanged: 559 pytest, ruff, mypy strict.
+
+**O-19 resolved.** Dependencies pinned to explicit tags with commit SHAs
+recorded in `contracts/DEPENDENCIES.md`: forge-std `v1.16.2`
+(`bf647bd6046f2f7da30d0c2bf435e5c76a780c1b`), openzeppelin-contracts `v5.7.0`
+(`cab19933c33c2ad1d4c7a84864a3601dddfd16f3`). Nothing tracks a floating branch.
+The file also records how to *verify* a pin rather than trust the tag.
+
+#### The invariant fuzzer found a real defect
+
+`invariant_EncumberedClientsRemainRegistered` failed on a two-call shrunk
+sequence: a client **deregisters**, then the settler **opens an escrow** on it.
+`RegistryC.encumber` had no registration check, so the client ended up
+encumbered *and outside the consortium*, with its bond already withdrawn.
+
+Fixed: `encumber` now reverts `NotRegistered`. Two regression tests added.
+
+**The deeper economic gap is not closed and is recorded as O-21.** A client may
+still commit, deregister and withdraw **before** settlement opens an escrow,
+escaping Tier-2 escrow entirely. Closing that means encumbering at *commit*
+time, which is a protocol design decision, not an implementation detail.
+
+#### SlashC design notes
+
+- **Tier-1 slashing is permissionless.** The evidence already sits publicly in
+  `CommitC`, so `slashForTier1` reads it rather than trusting a reporter.
+  Nobody needs authority to trigger a consequence they can already prove.
+- **Dispute resolution is permissionless** for the same reason — recomputation
+  is public (ADR-002) and the contract only compares one hash.
+- **`openEscrow` and `expireEscrow` contain no registry-slash call at all.**
+  Only `slashForTier1` and a *losing* `resolveDispute` reach a bond.
+- Forfeiture moves the payout to `pool`; nothing is burned (§6.3).
+- `_requireFunded` refuses to create an obligation exceeding the balance, so
+  the contract cannot promise value it does not hold.
+
+#### Invariant suites
+
+`Tier2NeverSlashes` checks the thesis three ways: by observation during fuzzing
+(`tier2BondReductions` must stay 0), by the *shape of the type system*
+(`SlashReason` must have exactly two members, both attributable), and by
+accounting. `BudgetBalance` and `ClusterCap` — the other two §10 suites —
+are **absent** because they need `SettleC`, blocked by C1.
+
 ### 2026-07-31 — Phase 4 partial: Foundry, RegistryC, CommitC, differential framework
 *Decisions C1–C12 as approved. **SettleC and SlashC deliberately not started.***
 
@@ -1098,8 +1150,9 @@ line; two rulings explicitly keep lines open.
 | # | Issue | Severity | Detail | Status |
 |---|---|---|---|---|
 | O-18 | Quantization bound was initially wrong | **Resolved** 2026-07-31 | The documented and asserted bound `0.5/SCALE` is false in float64 above roughly `\|x\| ~ 1e5`; measured violation at `x = -728691.6839285` (5.00004e-07 vs 5e-07). Corrected to `0.5/SCALE + \|x\|·2⁻⁵²`. Regression test pins the violating value. **This is the number that feeds `ε` in the paper** | Fixed; bound now magnitude-dependent |
+| O-21 | A client can escape Tier-2 escrow by deregistering before settlement | **High** | Found while fixing the invariant failure. Encumbrance is applied when an escrow *opens*, but a client may commit, deregister and withdraw its bond **before** settlement reaches it — escaping escrow entirely, and with no bond left to slash if a Tier-1 fault is later proven. The inconsistent *state* is now unreachable (`encumber` rejects unregistered clients); the *economic* gap is not closed. Fixing it means encumbering at commit time, i.e. a client that has committed in an open round may not leave until that round settles — a protocol design decision | Open — needs Anushka's ruling |
+| O-19 | ~~Foundry dependencies not pinned to commit SHAs~~ | Medium | **RESOLVED 2026-07-31.** Pinned to tags with SHAs recorded in `contracts/DEPENDENCIES.md`; verification procedure documented | **Resolved** |
 | O-20 | T1.4's challenge predicate is unspecified | Medium | §2 defines T1.4 as "declared dataset size inconsistent with the committed Merkle root", verified by an `O(log n)` proof. `CommitC` implements the inclusion primitive (`verifyInclusion`, `processProof`), but **what exactly constitutes the inconsistency a challenger proves** is not specified — a single inclusion proof cannot establish a tree's leaf count. Not invented | Open — needs Anushka's ruling |
-| O-19 | Foundry dependencies are not pinned to commit SHAs | Medium | `forge install --no-git` records no lockfile, so a clean clone resolves to upstream HEAD. Installed 2026-07-31: forge-std 1.16.2, openzeppelin-contracts 5.7.0. Options in `contracts/DEPENDENCIES.md`: vendor `lib/`, use pinned submodules, or pin by tag. A DOI-bearing artifact should not depend on a floating branch | Open — needs Anushka's ruling |
 | O-17 | ~~§6.1 commitment cannot support the one-step dispute it specifies~~ | Medium | **RESOLVED 2026-07-31 by ruling.** §6.1's `c_i` kept verbatim and unchanged; `checkpoint_hash` bound by a separate extension commitment `d_i`, used exclusively for dispute verification. Independence asserted in both directions by test; `c_i` recomputed independently and asserted equal to §6.1 | **Resolved** |
 | O-16 | ~~Gate 3 says "14 enumerated edge cases"; §11 lists **15**~~ | Low | **ACCEPTED AS IMPLEMENTED 2026-07-31.** Counted directly: zero clients · one client · all flagged · all honest · `Σρu==0` · negative `u` · duplicate commitment · late reveal · late dispute · double dispute · bond below `bMin` · cluster of 1 · cluster of all · identical updates · int64 overflow — **15 items**. All 15 tested, plus 15 additional. The documentation inconsistency is recorded and left standing in `docs/PLAN.md` per decision B6 | **Accepted** |
 | O-15 | `SUMMARY.md` has uncommitted edits after commit `839c8331` | Low | The gate ledger, clean-clone results and commit SHA were written to `SUMMARY.md` *after* the first commit, so the working tree is dirty. A second commit was not made — authorization covered the first commit only. Not a defect; noted so the state is not mistaken for drift | Open — needs Anushka's go-ahead for a follow-up commit |

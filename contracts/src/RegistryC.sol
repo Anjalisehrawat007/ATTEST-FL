@@ -178,8 +178,20 @@ contract RegistryC is ReentrancyGuard {
     }
 
     /// @notice Mark a client as having an outstanding escrow or dispute.
+    /// @dev Rejects an unregistered client. Without this, an invariant run
+    ///      reached a state where a client deregistered, withdrew, and was then
+    ///      encumbered by a later escrow — encumbered yet outside the
+    ///      consortium, with no bond at stake. Found by
+    ///      `invariant_EncumberedClientsRemainRegistered`.
+    ///
+    ///      This closes the *inconsistent state*. It does not close the
+    ///      underlying economic gap: a client may still commit, deregister and
+    ///      withdraw **before** settlement opens an escrow, escaping Tier-2
+    ///      escrow entirely. Fixing that means encumbering at commit time,
+    ///      which is a protocol design decision — recorded as O-21.
     /// @param client The client.
     function encumber(address client) external onlySlasher {
+        if (!_registered[client]) revert NotRegistered();
         uint256 outstanding = _encumbrances[client] + 1;
         _encumbrances[client] = outstanding;
         emit Encumbered(client, outstanding);

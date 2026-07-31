@@ -276,6 +276,26 @@ contract RegistryTest is Test {
         registry.deregister();
     }
 
+    /// @dev Regression for a defect found by the invariant fuzzer: a client
+    ///      that deregistered could still be encumbered by a later escrow,
+    ///      leaving it encumbered yet outside the consortium with no bond at
+    ///      stake.
+    function test_EncumberingAnUnregisteredClientRejected() public {
+        vm.prank(SLASHER);
+        vm.expectRevert(RegistryC.NotRegistered.selector);
+        registry.encumber(ALICE);
+    }
+
+    function test_EncumberingAfterDeregistrationRejected() public {
+        _registerAndBond(ALICE, MIN_BOND);
+        vm.prank(ALICE);
+        registry.deregister();
+
+        vm.prank(SLASHER);
+        vm.expectRevert(RegistryC.NotRegistered.selector);
+        registry.encumber(ALICE);
+    }
+
     function test_ReleaseWithoutEncumbranceRejected() public {
         vm.prank(SLASHER);
         vm.expectRevert(RegistryC.NoEncumbranceToRelease.selector);
