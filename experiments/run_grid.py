@@ -311,12 +311,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     cells = load_grid(args.configs)
-    print(f"{len(cells)} cells; tau={args.tau} gamma={args.gamma}", flush=True)
+    total = len(cells)
+    print(f"{total} cells; tau={args.tau} gamma={args.gamma}", flush=True)
+
     executed = 0
-    for cell in cells:
+    for index, cell in enumerate(cells, start=1):
         if _run_cell(cell, bundle, args.out, args.tau, args.gamma, args.db):
             executed += 1
-    print(f"\ndone: {executed} executed, {len(cells) - executed} skipped", flush=True)
+        # Flushed per cell so an interrupted run leaves an accurate record of
+        # exactly how far it got.
+        print(f"completed {index}/{total}", flush=True)
+
+    print(f"\ndone: {executed} executed, {total - executed} skipped", flush=True)
     return 0
 
 
