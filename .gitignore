@@ -34,3 +34,13 @@ results/*.pt
 
 # macOS
 .DS_Store
+
+# Foundry build artefacts (Phase 4)
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+
+# Foundry dependencies — reinstalled by `forge install`, not vendored.
+# Versions are recorded in contracts/DEPENDENCIES.md; pinning to exact commit
+# SHAs are recorded there and pinned by tag.
+contracts/lib/

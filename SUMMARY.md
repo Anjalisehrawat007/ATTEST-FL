@@ -509,6 +509,48 @@ in both cases):
 | `test_config_is_frozen` | `Regex pattern did not match. Actual message: "cannot assign to field 'seed'"` | Assertion matched on wrong wording; the dataclass *is* frozen | Assert `dataclasses.FrozenInstanceError` |
 | `test_different_seed_changes_the_trajectory` | `assert 0.0875 != 0.0875` | Synthetic fixture has **random labels**, so accuracy sits at chance for every seed and cannot discriminate. Losses did differ (2.2942 vs 2.2966) | Compare `test_loss`; added a second test comparing partition shard sizes |
 
+### 2026-07-31 — Phase 4 partial: Foundry, RegistryC, CommitC, differential framework
+*Decisions C1–C12 as approved. **SettleC and SlashC deliberately not started.***
+
+**Created.** `contracts/` Foundry project (Solidity 0.8.26, `ffi = false`) ·
+`contracts/src/{RegistryC,CommitC}.sol` ·
+`contracts/test/{Registry,Commit,Differential}.t.sol` ·
+`contracts/test/golden/vectors.json` · `contracts/DEPENDENCIES.md` ·
+`backend/protocol/golden.py` · `.gitignore` entries for Foundry artefacts.
+
+**Verification.** `forge test` **71 passed, 0 failed** (Registry 33, Commit 30,
+Differential 8) · `forge fmt --check` clean · `forge snapshot` 70 entries ·
+Python side unchanged: 559 pytest, ruff and mypy strict clean.
+
+**SettleC is blocked by C1 and was not written.** `π(C)` is undefined in §6.2,
+and Gate 4 makes the cluster cap a required invariant. Writing settlement would
+have meant inventing the mechanism rule.
+
+**Decisions as implemented.**
+- **RegistryC is the sole owner of bond state.** No other contract writes
+  balances; `SlashC` will reduce a bond only through `slash(...)`, which demands
+  a `SlashReason`, and **no Tier-2 reason exists** — the same structural
+  guarantee as Phase 3's `BondLedger`.
+- **C10** enforced by an encumbrance counter: `deregister` reverts with
+  `ClientEncumbered` while any escrow or dispute is outstanding.
+- **C8** — `d_i` is stored on-chain as a *separate* field. `c_i` is §6.1
+  verbatim; a differential test recomputes it independently and asserts equality.
+- **C7** — golden vectors, `ffi = false` in `foundry.toml`. FFI would let any
+  test execute arbitrary host commands and tie CI to a live Python environment.
+- **C6** — Merkle convention frozen: leaf `keccak256(uint256 index)`, internal
+  nodes hash the **sorted** pair, odd nodes **promoted** not duplicated
+  (duplication admits second-preimage forgeries on unbalanced trees). 46 proof
+  vectors assert Solidity folds every Python-generated proof to the same root.
+
+**Faults are recorded, not reverted.** A revert leaves no on-chain evidence,
+and Tier-1 slashing depends on the evidence being public and permanent. Only
+inadmissible input reverts.
+
+**One defect found during the run:** the differential suite initially used
+`[*]` JSONPath wildcards, which this forge-std resolves to "exactly one value"
+and rejects. Seven tests failed. Vectors were restructured as flat parallel
+arrays — the failure was in my test harness, not in either implementation.
+
 ### 2026-07-31 — Phase 3 implementation: protocol logic
 *Decisions B1–B8 as approved. Phases 1, 2 and 2B untouched: no change to
 detectors, scoring, statistics, LOO utility, the validation protocol or the
@@ -1056,6 +1098,8 @@ line; two rulings explicitly keep lines open.
 | # | Issue | Severity | Detail | Status |
 |---|---|---|---|---|
 | O-18 | Quantization bound was initially wrong | **Resolved** 2026-07-31 | The documented and asserted bound `0.5/SCALE` is false in float64 above roughly `\|x\| ~ 1e5`; measured violation at `x = -728691.6839285` (5.00004e-07 vs 5e-07). Corrected to `0.5/SCALE + \|x\|·2⁻⁵²`. Regression test pins the violating value. **This is the number that feeds `ε` in the paper** | Fixed; bound now magnitude-dependent |
+| O-20 | T1.4's challenge predicate is unspecified | Medium | §2 defines T1.4 as "declared dataset size inconsistent with the committed Merkle root", verified by an `O(log n)` proof. `CommitC` implements the inclusion primitive (`verifyInclusion`, `processProof`), but **what exactly constitutes the inconsistency a challenger proves** is not specified — a single inclusion proof cannot establish a tree's leaf count. Not invented | Open — needs Anushka's ruling |
+| O-19 | Foundry dependencies are not pinned to commit SHAs | Medium | `forge install --no-git` records no lockfile, so a clean clone resolves to upstream HEAD. Installed 2026-07-31: forge-std 1.16.2, openzeppelin-contracts 5.7.0. Options in `contracts/DEPENDENCIES.md`: vendor `lib/`, use pinned submodules, or pin by tag. A DOI-bearing artifact should not depend on a floating branch | Open — needs Anushka's ruling |
 | O-17 | ~~§6.1 commitment cannot support the one-step dispute it specifies~~ | Medium | **RESOLVED 2026-07-31 by ruling.** §6.1's `c_i` kept verbatim and unchanged; `checkpoint_hash` bound by a separate extension commitment `d_i`, used exclusively for dispute verification. Independence asserted in both directions by test; `c_i` recomputed independently and asserted equal to §6.1 | **Resolved** |
 | O-16 | ~~Gate 3 says "14 enumerated edge cases"; §11 lists **15**~~ | Low | **ACCEPTED AS IMPLEMENTED 2026-07-31.** Counted directly: zero clients · one client · all flagged · all honest · `Σρu==0` · negative `u` · duplicate commitment · late reveal · late dispute · double dispute · bond below `bMin` · cluster of 1 · cluster of all · identical updates · int64 overflow — **15 items**. All 15 tested, plus 15 additional. The documentation inconsistency is recorded and left standing in `docs/PLAN.md` per decision B6 | **Accepted** |
 | O-15 | `SUMMARY.md` has uncommitted edits after commit `839c8331` | Low | The gate ledger, clean-clone results and commit SHA were written to `SUMMARY.md` *after* the first commit, so the working tree is dirty. A second commit was not made — authorization covered the first commit only. Not a defect; noted so the state is not mistaken for drift | Open — needs Anushka's go-ahead for a follow-up commit |
