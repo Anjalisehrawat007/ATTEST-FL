@@ -8,7 +8,9 @@ contain actual observed output, never "should pass".
 
 | SHA | Tag | Contents |
 |---|---|---|
-| `e9b2234` | `phase4-registry-commit-slash` | Phase 4 partial: SlashC, invariants, pinned deps. **Gate 4 NOT reached** |
+| `48d54ba` | `phase4-settlement-complete` | SettleC + D5 cap. **Gate 4 engineering PASSED; human review pending** |
+| `58c6ed2` | — | SUMMARY: Phase 4 tag and work order |
+| `e9b2234` | `phase4-registry-commit-slash` | Phase 4 partial: SlashC, invariants, pinned deps |
 | `1e35b31` | — | Phase 4 partial: Foundry, RegistryC, CommitC, differential framework |
 | `dff87be` | — | SUMMARY: Phase 3 SHA and tag |
 | `ba5e7c17ecff0129514fa11d410a196f69d7c71e` | `phase3-protocol-logic` | Phase 3 protocol logic; Gate 3 PASSED |
@@ -1210,6 +1212,8 @@ Phase 4 is therefore **paused at the tag above**, not abandoned. `SettleC`,
 ## Setup Anushka must do
 
 | # | Item | Blocks | Steps | Verification |
+|---|---|---|---|---|
+| **S-5** | **Read every line of Solidity personally** — Gate 4 criterion 8 | **Gate 4 closure; all of Phase 6 (Sepolia deploy)** | ~1,400 lines across `contracts/src/{RegistryC,CommitC,SlashC,SettleC}.sol` at tag `phase4-settlement-complete`. `docs/PLAN.md` §12 states this is **not delegable**, and §15 warns generated Solidity is "plausible-looking wrong" often enough to make it mandatory. Suggested order: RegistryC (bond custody) → SlashC (the Tier-1/Tier-2 split) → CommitC → SettleC | Gate 4 line 8 marked PASSED in this ledger by Anushka, not by Claude |
 |---|---|---|---|---|
 | S-1 | ~~**Install Python 3.12**~~ — **DONE 2026-07-30**, verified `Python 3.12.12` | Gate 0 line 4; all of Phase 1 | `pyenv` is already installed at `/opt/homebrew/bin/pyenv`. `pyenv install 3.12 && pyenv local 3.12` — or any other route that puts `python3.12` on PATH | `python3.12 --version` prints 3.12.x; then `make setup` proceeds past `check-tools` |
 | S-2 | ~~**Install Foundry**~~ — **DONE 2026-07-30**, verified `forge 1.7.1` | Gate 0 line 4; Phase 4 | `curl -L https://foundry.paradigm.xyz \| bash` then `foundryup` (`docs/PLAN.md` §8.1). Not run on Anushka's behalf: this pipes a remote script to a shell and installs a toolchain outside the repository | `forge --version` prints a version |
