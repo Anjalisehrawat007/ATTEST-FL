@@ -28,11 +28,13 @@ from torchvision import datasets
 
 __all__ = [
     "DATASET_STATS",
+    "PARTITIONERS",
     "DatasetBundle",
     "dirichlet_partition",
     "holdout_validation",
     "label_distribution",
     "load_dataset",
+    "size_balanced_dirichlet_partition",
 ]
 
 # Independent RNG stream so that carving a validation shard cannot perturb the
@@ -232,6 +234,159 @@ def dirichlet_partition(
         else np.empty(0, dtype=np.int64)
         for chunks in per_client
     ]
+
+
+def _largest_remainder(
+    raw: npt.NDArray[np.float64], total: int
+) -> npt.NDArray[np.int64]:
+    """Integerise a real-valued vector so it sums to exactly ``total``.
+
+    Floors every entry, then hands the surplus to the largest fractional parts.
+    Ties break by index via a stable sort, so the result is deterministic.
+
+    Args:
+        raw: Non-negative real counts.
+        total: Required integer sum.
+
+    Returns:
+        Integer counts summing to exactly ``total``.
+    """
+    base = np.floor(raw).astype(np.int64)
+    shortfall = total - int(base.sum())
+    if shortfall > 0:
+        order = np.argsort(-(raw - base), kind="stable")
+        base[order[:shortfall]] += 1
+    return base
+
+
+def size_balanced_dirichlet_partition(
+    labels: npt.NDArray[np.int64],
+    n_clients: int,
+    alpha: float,
+    seed: int,
+) -> list[npt.NDArray[np.int64]]:
+    """Partition into **equal-sized** shards with Dirichlet-skewed label mixes.
+
+    The standard :func:`dirichlet_partition` makes shard size and label
+    specialisation two projections of one random vector: a client that wins a
+    single class draw and loses the rest is simultaneously the *smallest* and
+    the *most specialised*. Measured in Phase 2, that coupling gave
+    ``rho(top_class_share, n_i) = -0.259`` while ``rho(n_i, u_i) = +0.60..0.88``,
+    so specialisation could not be separated from data poverty.
+
+    This partitioner inverts what is random and what is fixed:
+
+    1. Every client receives exactly ``m = len(labels) // n_clients`` samples —
+       a hard constraint, not an expectation.
+    2. Each client's *composition* is drawn independently from
+       ``Dirichlet(alpha)`` over classes, so ``alpha`` controls skew alone.
+    3. Requested counts are made feasible against class supply by proportional
+       scaling of over-subscribed classes, then residual deficits are filled
+       from the classes with most remaining supply.
+
+    Shard size therefore has zero variance and the confound is eliminated by
+    construction rather than controlled for.
+
+    **``alpha`` does not mean the same thing here as in**
+    :func:`dirichlet_partition`. There it governs how a class is split across
+    clients; here it governs how concentrated one client's label mix is. Small
+    is still specialised and large still uniform, but values are **not
+    numerically comparable between the two partitioners**.
+
+    **Achievable skew is bounded by class supply.** If several clients draw
+    near-identical one-hot targets they cannot all be satisfied, and the repair
+    step smooths them. Callers should report *achieved* skew, never requested.
+
+    Args:
+        labels: Integer class label per sample, shape ``(n,)``.
+        n_clients: Number of clients; must be positive.
+        alpha: Dirichlet concentration over classes; must be positive.
+        seed: Seed for composition draws, client ordering and pool shuffles.
+
+    Returns:
+        One sorted index array per client, each of length exactly ``m``. Note
+        that ``len(labels) - n_clients * m`` samples are left unassigned when
+        the pool does not divide evenly; this is the price of exact equality.
+
+    Raises:
+        ValueError: If ``n_clients`` or ``alpha`` is non-positive, ``seed`` is
+            negative, ``labels`` is not one-dimensional, or there are fewer
+            samples than clients.
+    """
+    if n_clients <= 0:
+        raise ValueError(f"n_clients must be positive, got {n_clients}")
+    if alpha <= 0:
+        raise ValueError(f"alpha must be positive, got {alpha}")
+    if seed < 0:
+        raise ValueError(f"seed must be non-negative, got {seed}")
+    if labels.ndim != 1:
+        raise ValueError(f"labels must be 1-D, got shape {labels.shape}")
+    if labels.size < n_clients:
+        raise ValueError(
+            f"cannot give {n_clients} clients a sample each from {labels.size}"
+        )
+
+    rng = np.random.default_rng(seed)
+    per_client = labels.size // n_clients
+    classes = np.unique(labels)
+    n_classes = int(classes.size)
+
+    pools = [rng.permutation(np.where(labels == k)[0]) for k in classes]
+    supply = np.array([pool.size for pool in pools], dtype=np.int64)
+
+    # Composition targets, drawn independently of any size consideration.
+    targets = rng.dirichlet(np.repeat(alpha, n_classes), size=n_clients)
+    requested = np.vstack(
+        [_largest_remainder(row * per_client, per_client) for row in targets]
+    )
+
+    # Feasibility: scale over-subscribed classes proportionally, so no client
+    # is penalised merely for being processed later.
+    allocation = requested.copy()
+    demand = allocation.sum(axis=0)
+    oversubscribed = demand > supply
+    for class_idx in np.where(oversubscribed)[0]:
+        allocation[:, class_idx] = np.floor(
+            allocation[:, class_idx] * (supply[class_idx] / demand[class_idx])
+        ).astype(np.int64)
+
+    remaining = supply - allocation.sum(axis=0)
+    repaired = 0
+
+    # Fill residual deficits from the most plentiful classes. Client order is
+    # seeded rather than 0..n-1 so no client id is systematically favoured.
+    for client_id in rng.permutation(n_clients):
+        deficit = per_client - int(allocation[client_id].sum())
+        repaired += max(deficit, 0)
+        while deficit > 0:
+            k = int(np.argmax(remaining))
+            take = min(deficit, int(remaining[k]))
+            allocation[client_id, k] += take
+            remaining[k] -= take
+            deficit -= take
+
+    shards: list[npt.NDArray[np.int64]] = []
+    cursors = np.zeros(n_classes, dtype=np.int64)
+    for client_id in range(n_clients):
+        picked = []
+        for k in range(n_classes):
+            count = int(allocation[client_id, k])
+            if count:
+                start = int(cursors[k])
+                picked.append(pools[k][start : start + count])
+                cursors[k] += count
+        shards.append(
+            np.sort(np.concatenate(picked)).astype(np.int64)
+            if picked
+            else np.empty(0, dtype=np.int64)
+        )
+    return shards
+
+
+PARTITIONERS = {
+    "dirichlet": dirichlet_partition,
+    "size_balanced": size_balanced_dirichlet_partition,
+}
 
 
 def label_distribution(

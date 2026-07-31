@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 
+import itertools
+
 import numpy as np
 import numpy.typing as npt
 import pytest
+from scipy.stats import spearmanr
 
 from backend.fl.partition import (
     DATASET_STATS,
     dirichlet_partition,
     label_distribution,
     load_dataset,
+    size_balanced_dirichlet_partition,
 )
 
 N_CLASSES = 10
 N_SAMPLES = 2_000
+
+
+def spearman_index_trend(values: npt.NDArray[np.float64]) -> float:
+    """Correlation between a value and its position, for order-bias checks."""
+    return float(spearmanr(np.arange(values.size), values).statistic)
 
 
 def synthetic_labels(
@@ -149,6 +158,187 @@ class TestAlphaControlsHeterogeneity:
             [s.size for s in dirichlet_partition(labels, 10, alpha=100.0, seed=0)]
         )
         assert sizes.std() / sizes.mean() < 0.15
+
+
+class TestSizeBalancedPartitionIsExactlyEqual:
+    """The property the whole Phase 2B redesign exists to obtain."""
+
+    @pytest.mark.parametrize("alpha", [0.05, 0.1, 0.5, 1.0, 100.0])
+    def test_every_shard_has_identical_size(self, alpha: float) -> None:
+        labels = synthetic_labels(n_samples=5_000)
+        shards = size_balanced_dirichlet_partition(labels, 10, alpha, seed=0)
+        assert len({int(s.size) for s in shards}) == 1
+
+    def test_shard_size_is_the_floor_quota(self) -> None:
+        labels = synthetic_labels(n_samples=5_000)
+        shards = size_balanced_dirichlet_partition(labels, 7, 0.5, seed=0)
+        assert all(s.size == 5_000 // 7 for s in shards)
+
+    def test_shard_size_has_zero_variance(self) -> None:
+        # rho(n_i, anything) is undefined by construction, which is stronger
+        # than merely controlling for the confound.
+        labels = synthetic_labels(n_samples=5_000)
+        sizes = np.array(
+            [s.size for s in size_balanced_dirichlet_partition(labels, 10, 0.05, 0)]
+        )
+        assert sizes.std() == 0.0
+
+    def test_no_index_is_reused_across_clients(self) -> None:
+        labels = synthetic_labels(n_samples=5_000)
+        shards = size_balanced_dirichlet_partition(labels, 10, 0.1, seed=3)
+        combined = np.concatenate(shards)
+        assert combined.size == len(set(combined.tolist()))
+
+    def test_assigned_indices_are_valid_and_sorted(self) -> None:
+        labels = synthetic_labels(n_samples=5_000)
+        for shard in size_balanced_dirichlet_partition(labels, 10, 0.5, seed=0):
+            assert np.array_equal(shard, np.sort(shard))
+            assert shard.min() >= 0
+            assert shard.max() < len(labels)
+
+    def test_leftover_from_integer_division_is_bounded(self) -> None:
+        # Exact equality costs at most n_clients - 1 unassigned samples.
+        labels = synthetic_labels(n_samples=5_003)
+        shards = size_balanced_dirichlet_partition(labels, 10, 0.5, seed=0)
+        assert len(labels) - sum(s.size for s in shards) < 10
+
+
+class TestSizeBalancedSkewStillVaries:
+    """Equalising size must not flatten specialisation."""
+
+    def _mean_top_share(self, alpha: float, n_seeds: int = 5) -> float:
+        """Mean label concentration, averaged over seeds.
+
+        Averaged deliberately: skew-versus-alpha is a distributional property,
+        not a per-seed guarantee. Adjacent alpha values sit within sampling
+        noise of one another at a single seed.
+        """
+        labels = synthetic_labels(n_samples=10_000)
+        shares = []
+        for seed in range(n_seeds):
+            for shard in size_balanced_dirichlet_partition(labels, 10, alpha, seed):
+                counts = label_distribution(labels, shard, N_CLASSES)
+                shares.append(counts.max() / counts.sum())
+        return float(np.mean(shares))
+
+    def test_small_alpha_is_more_specialised_than_large_alpha(self) -> None:
+        assert self._mean_top_share(0.05) > self._mean_top_share(100.0)
+
+    def test_large_alpha_approaches_uniform(self) -> None:
+        assert self._mean_top_share(100.0) < 0.2
+
+    def test_small_alpha_produces_dominated_shards(self) -> None:
+        assert self._mean_top_share(0.05) > 0.4
+
+    def test_skew_is_monotone_across_the_sweep(self) -> None:
+        shares = [self._mean_top_share(a) for a in (0.05, 0.1, 0.3, 0.5, 1.0, 100.0)]
+        assert all(a >= b for a, b in itertools.pairwise(shares))
+
+
+class TestSizeBalancedDecouplesSizeFromSpecialisation:
+    def test_specialisation_cannot_correlate_with_size(self) -> None:
+        # With zero size variance the correlation is undefined; assert the
+        # premise directly rather than computing a degenerate statistic.
+        labels = synthetic_labels(n_samples=10_000)
+        shards = size_balanced_dirichlet_partition(labels, 10, 0.05, seed=0)
+        sizes = {int(s.size) for s in shards}
+        shares = [
+            label_distribution(labels, s, N_CLASSES).max() / s.size for s in shards
+        ]
+        assert len(sizes) == 1
+        assert max(shares) > min(shares)
+
+
+class TestSizeBalancedFeasibility:
+    def test_respects_class_supply(self) -> None:
+        labels = synthetic_labels(n_samples=5_000)
+        shards = size_balanced_dirichlet_partition(labels, 10, 0.01, seed=0)
+        used = np.zeros(N_CLASSES, dtype=np.int64)
+        for shard in shards:
+            used += label_distribution(labels, shard, N_CLASSES)
+        available = np.bincount(labels, minlength=N_CLASSES)
+        assert np.all(used <= available)
+
+    def test_extreme_skew_request_is_repaired_not_failed(self) -> None:
+        # At tiny alpha many clients draw near-identical one-hot targets that
+        # class supply cannot satisfy; the repair must smooth, not crash.
+        labels = synthetic_labels(n_samples=5_000)
+        shards = size_balanced_dirichlet_partition(labels, 10, 0.001, seed=0)
+        assert all(s.size == 500 for s in shards)
+
+    def test_single_class_dataset_still_balances(self) -> None:
+        labels = np.zeros(1_000, dtype=np.int64)
+        shards = size_balanced_dirichlet_partition(labels, 4, 0.5, seed=0)
+        assert all(s.size == 250 for s in shards)
+
+    def test_more_classes_than_clients(self) -> None:
+        labels = synthetic_labels(n_samples=1_000, n_classes=10)
+        assert all(
+            s.size == 333 for s in size_balanced_dirichlet_partition(labels, 3, 0.5, 0)
+        )
+
+
+class TestSizeBalancedDeterminism:
+    def test_same_seed_gives_identical_shards(self) -> None:
+        labels = synthetic_labels()
+        first = size_balanced_dirichlet_partition(labels, 10, 0.3, seed=42)
+        second = size_balanced_dirichlet_partition(labels, 10, 0.3, seed=42)
+        assert all(np.array_equal(a, b) for a, b in zip(first, second, strict=True))
+
+    def test_different_seeds_give_different_shards(self) -> None:
+        labels = synthetic_labels()
+        first = size_balanced_dirichlet_partition(labels, 10, 0.3, seed=1)
+        second = size_balanced_dirichlet_partition(labels, 10, 0.3, seed=2)
+        assert not all(
+            np.array_equal(a, b) for a, b in zip(first, second, strict=True)
+        )
+
+    def test_no_client_id_is_systematically_favoured(self) -> None:
+        # The repair step orders clients by a seeded permutation, so mean
+        # specialisation must not trend with client index.
+        labels = synthetic_labels(n_samples=10_000)
+        by_client = np.zeros(10)
+        for seed in range(12):
+            shards = size_balanced_dirichlet_partition(labels, 10, 0.1, seed)
+            for i, shard in enumerate(shards):
+                counts = label_distribution(labels, shard, N_CLASSES)
+                by_client[i] += counts.max() / counts.sum()
+        by_client /= 12
+        assert abs(spearman_index_trend(by_client)) < 0.6
+
+
+class TestSizeBalancedValidation:
+    @pytest.mark.parametrize("n_clients", [0, -1])
+    def test_non_positive_clients_rejected(self, n_clients: int) -> None:
+        with pytest.raises(ValueError, match="n_clients must be positive"):
+            size_balanced_dirichlet_partition(
+                synthetic_labels(), n_clients, 0.5, seed=0
+            )
+
+    @pytest.mark.parametrize("alpha", [0.0, -0.5])
+    def test_non_positive_alpha_rejected(self, alpha: float) -> None:
+        with pytest.raises(ValueError, match="alpha must be positive"):
+            size_balanced_dirichlet_partition(synthetic_labels(), 5, alpha, seed=0)
+
+    def test_negative_seed_rejected(self) -> None:
+        with pytest.raises(ValueError, match="seed must be non-negative"):
+            size_balanced_dirichlet_partition(synthetic_labels(), 5, 0.5, seed=-1)
+
+    def test_two_dimensional_labels_rejected(self) -> None:
+        with pytest.raises(ValueError, match="labels must be 1-D"):
+            size_balanced_dirichlet_partition(
+                synthetic_labels().reshape(-1, 1), 5, 0.5, seed=0
+            )
+
+    def test_more_clients_than_samples_rejected(self) -> None:
+        with pytest.raises(ValueError, match="sample each"):
+            size_balanced_dirichlet_partition(
+                np.arange(5, dtype=np.int64), 10, 0.5, seed=0
+            )
+
+    def test_single_client_takes_the_whole_pool(self) -> None:
+        labels = synthetic_labels(n_samples=1_000)
+        assert size_balanced_dirichlet_partition(labels, 1, 0.5, seed=0)[0].size == 1000
 
 
 class TestLabelDistribution:

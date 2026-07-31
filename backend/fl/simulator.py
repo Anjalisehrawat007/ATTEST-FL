@@ -27,8 +27,8 @@ from torch import nn
 from backend.fl import seedctl
 from backend.fl.models import build_model
 from backend.fl.partition import (
+    PARTITIONERS,
     DatasetBundle,
-    dirichlet_partition,
     holdout_validation,
     load_dataset,
 )
@@ -72,6 +72,10 @@ class SimConfig:
         n_val: Validation examples carved from the **training** split for
             leave-one-out scoring (decision A4). ``0`` disables the split
             entirely, which reproduces Phase 1 behaviour exactly.
+        partition: Partitioner key — ``"dirichlet"`` (Phases 1-2) or
+            ``"size_balanced"`` (Phase 2B, equal shard sizes). The default
+            preserves earlier behaviour exactly. ``alpha`` is **not**
+            numerically comparable between the two.
     """
 
     dataset: str = "mnist"
@@ -86,6 +90,7 @@ class SimConfig:
     local_epochs: int = 1
     eval_batch_size: int = 512
     n_val: int = 0
+    partition: str = "dirichlet"
 
     def __post_init__(self) -> None:
         """Validate the configuration.
@@ -109,6 +114,11 @@ class SimConfig:
             )
         if self.n_val < 0:
             raise ValueError(f"n_val must be non-negative, got {self.n_val}")
+        if self.partition not in PARTITIONERS:
+            known = ", ".join(sorted(PARTITIONERS))
+            raise ValueError(
+                f"unknown partition '{self.partition}'; known: {known}"
+            )
 
     @property
     def config_hash(self) -> str:
@@ -371,7 +381,7 @@ def run_simulation(
 
     labels_np: npt.NDArray[np.int64] = bundle.train_y.numpy().astype(np.int64)
     pool_labels = labels_np[train_indices]
-    local_shards = dirichlet_partition(
+    local_shards = PARTITIONERS[config.partition](
         pool_labels, config.n_clients, config.alpha, seed=config.seed
     )
     # Map shard positions back to indices into the full training tensors.
